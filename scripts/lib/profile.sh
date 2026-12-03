@@ -18,6 +18,8 @@
 #
 # Provides:
 #   cenotoo_profile_load            — resolve + validate CENOTOO_PROFILE
+#   cenotoo_profile_detect          — guess a profile from node allocatable RAM
+#   cenotoo_profile_render_flink    — fold the profile into a manifest offline
 #   cenotoo_profile_print           — show the active profile's requests
 #   cenotoo_profile_apply <what>    — patch kafka|cassandra|flink|all in-cluster
 #   cenotoo_profile_check_fit [ns]  — compare node allocatable vs requests
@@ -87,6 +89,21 @@ cenotoo_profile_load() {
     export CENOTOO_PROFILE PROFILE="$CENOTOO_PROFILE"
 }
 
+# Guess a profile from the node's allocatable memory. Only a fallback for
+# callers with no explicit profile and no saved PROFILE= — it keeps
+# apply-profile.sh --check from recommending 'standard' on a host that cannot
+# possibly run it. Returns 1 when the cluster cannot be queried.
+cenotoo_profile_detect() {
+    local alloc
+    alloc="$(kubectl get node -o jsonpath='{.items[0].status.allocatable.memory}' 2>/dev/null || true)"
+    [ -z "$alloc" ] && return 1
+    if [ "$(cenotoo_mem_mib "$alloc")" -ge 26000 ]; then
+        echo standard
+    else
+        echo small
+    fi
+}
+
 # ---- What each profile asks for (MiB of memory requests) -------------------
 cenotoo_profile_flink_planned_mib() {
     if [ "$CENOTOO_PROFILE" = "small" ]; then
@@ -138,6 +155,39 @@ _cenotoo_profile_patch_cr() {
     fi
     _cenotoo_profile_kubectl patch "$kind" "$name" -n "$ns" --type=merge -p "$patch" >/dev/null
     ok "  $kind/$name -> $CENOTOO_PROFILE"
+}
+
+# Fold the profile into a FlinkDeployment manifest BEFORE it reaches the API.
+# Patching the live CR after `kubectl apply` makes the operator reconcile twice
+# (standard -> small); each cycle scales the JobManager Deployment to zero and
+# deletes it, and the second cycle can burn the full ~297s deletion timeout.
+# Returns 1 when kubectl cannot patch the file locally, so callers fall back.
+cenotoo_profile_render_flink() {
+    local src="$1" dst="$2" patch
+    case "$CENOTOO_PROFILE" in
+        small)
+            patch='{"spec":{"jobManager":{"resource":{"cpu":"1","memory":"1024m"}},"taskManager":{"replicas":1,"resource":{"cpu":"1","memory":"1536m"}}}}' ;;
+        standard)
+            patch='{}' ;;
+        *)
+            return 1 ;;
+    esac
+    if [ "${CENOTOO_PROFILE_DRY_RUN:-0}" = "1" ]; then
+        printf '  [dry-run] kubectl patch --local -f %s -p %s -o yaml > %s\n' \
+            "$src" "$patch" "$dst" >&2
+        cp "$src" "$dst" || return 1
+        return 0
+    fi
+    if ! kubectl patch --local -f "$src" --type=merge -p "$patch" -o yaml \
+        > "$dst" 2>/dev/null; then
+        rm -f "$dst"
+        return 1
+    fi
+    if [ ! -s "$dst" ]; then
+        rm -f "$dst"
+        return 1
+    fi
+    return 0
 }
 
 cenotoo_profile_apply_kafka() {

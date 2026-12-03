@@ -57,27 +57,71 @@ run_cql() {
         cqlsh -u "$CASSANDRA_USER" -p "$CASSANDRA_PASS" -e "$stmt" 2>&1
 }
 
-wait_for_pods_ready() {
-    local label="$1" timeout="${2:-180}"
-    info "Waiting for pods ($label) to be ready ..."
-    if kubectl wait pod -n "$NAMESPACE" -l "$label" \
-        --for=condition=Ready \
-        --timeout="${timeout}s" >/dev/null 2>&1; then
+# The operator is the authority on the JobManager, not the pod list. Waiting on
+# pods is wrong in both directions: `kubectl wait` on a selector with zero
+# matches reports nothing useful, and a terminating predecessor keeps the
+# condition false long after the replacement is healthy.
+flink_jm_status() {
+    kubectl get flinkdeployment cenotoo-flink -n "$NAMESPACE" \
+        -o jsonpath='{.status.jobManagerDeploymentStatus}' 2>/dev/null || true
+}
+
+flink_diagnostics() {
+    echo ""
+    echo "--- flinkdeployment/cenotoo-flink ---"
+    kubectl get flinkdeployment cenotoo-flink -n "$NAMESPACE" \
+        -o jsonpath='{"jobManagerDeploymentStatus="}{.status.jobManagerDeploymentStatus}{"  lifecycleState="}{.status.lifecycleState}{"\n"}' \
+        2>/dev/null || true
+    echo ""
+    echo "--- JobManager pods ---"
+    local pods pod events
+    pods="$(kubectl get pods -n "$NAMESPACE" \
+        -l app=cenotoo-flink,component=jobmanager -o wide 2>/dev/null || true)"
+    if [ -z "$pods" ] || [[ "$pods" == *"No resources found"* ]]; then
+        echo "(none)"
+        warn "The operator has not created a JobManager pod."
+        warn "Inspect the operator: kubectl -n flink logs deploy/flink-kubernetes-operator --tail=50"
         return 0
     fi
-    warn "Pods ($label) not ready within ${timeout}s — collecting diagnostics ..."
-    kubectl get pods -n "$NAMESPACE" -l "$label" -o wide || true
-    local pod
-    for pod in $(kubectl get pods -n "$NAMESPACE" -l "$label" -o name 2>/dev/null); do
+    printf '%s\n' "$pods"
+    for pod in $(kubectl get pods -n "$NAMESPACE" \
+        -l app=cenotoo-flink,component=jobmanager -o name 2>/dev/null); do
         echo ""
         echo "--- $pod (events) ---"
-        kubectl describe "$pod" -n "$NAMESPACE" 2>/dev/null | sed -n '/^Events:/,$p' || true
+        events="$(kubectl describe "$pod" -n "$NAMESPACE" 2>/dev/null | sed -n '/^Events:/,$p' || true)"
+        printf '%s\n' "$events"
+        # Scope the memory check to THIS pod's events. Namespace-wide events
+        # still carry stale FailedScheduling warnings from earlier attempts and
+        # produce confidently wrong conclusions.
+        case "${events,,}" in
+        *"insufficient memory"*)
+            warn "Cause: this pod does not fit in node memory."
+            warn "Fix: scripts/apply-profile.sh --profile small   (or resize the VM)"
+            ;;
+        esac
     done
-    if kubectl get events -n "$NAMESPACE" --field-selector reason=FailedScheduling 2>/dev/null | grep -qi 'insufficient memory'; then
-        warn "Cause: node is out of schedulable memory."
-        warn "Fix: scripts/apply-profile.sh --profile small   (or resize the VM)"
-    fi
-    fail "Pods ($label) not ready within ${timeout}s"
+}
+
+wait_for_flink_jobmanager() {
+    local timeout="${1:-300}" elapsed=0 status=""
+    info "Waiting for the Flink operator to report the JobManager READY ..."
+    while [ "$elapsed" -lt "$timeout" ]; do
+        status="$(flink_jm_status)"
+        if [ "$status" = "READY" ]; then
+            # READY means the REST API answered. Confirm the Deployment settled
+            # too, so the sql-gateway sidecar is actually serving.
+            if ! kubectl rollout status deployment/cenotoo-flink -n "$NAMESPACE" \
+                --timeout=90s >/dev/null 2>&1; then
+                warn "JobManager READY but deployment rollout not complete — check the sql-gateway sidecar"
+            fi
+            return 0
+        fi
+        sleep 5
+        elapsed=$((elapsed + 5))
+    done
+    warn "Flink JobManager not READY within ${timeout}s (last status: ${status:-<none>}) — collecting diagnostics ..."
+    flink_diagnostics
+    fail "Flink JobManager not ready within ${timeout}s"
 }
 
 wait_for_deployment() {
@@ -155,20 +199,44 @@ build_and_import "$API_IMAGE"   "$CENOTOO_API_DIR"
 # ── Step 3: Apply Flink manifests ────────────────────────────────────────────
 step "3/5" "Apply Flink manifests and wait for SQL Gateway"
 
-info "Applying Flink manifests (deployment + SQL Gateway service) ..."
-kubectl apply -f "$MANIFEST_DIR/04-flink/" -n "$NAMESPACE"
-ok "Flink manifests applied"
+cenotoo_profile_load
+FLINK_TMP="$(mktemp -d)"
+trap 'rm -rf "$FLINK_TMP"' EXIT
 
-cenotoo_profile_apply flink "$NAMESPACE"
+# Fold the profile into the FlinkDeployment BEFORE it reaches the API. Patching
+# the live CR after `kubectl apply` makes the operator reconcile twice
+# (standard -> small); each cycle scales the JobManager Deployment to zero and
+# deletes it, and the second can burn its full ~297s deletion timeout.
+APPLY_PROFILE_AFTER_APPLY="false"
+if cenotoo_profile_render_flink \
+    "$MANIFEST_DIR/04-flink/flink-deployment.yaml" \
+    "$FLINK_TMP/flink-deployment.yaml"; then
+    info "Applying Flink manifests (profile '$CENOTOO_PROFILE' folded in) ..."
+    for manifest in "$MANIFEST_DIR"/04-flink/*.yaml; do
+        if [ "$(basename "$manifest")" = "flink-deployment.yaml" ]; then
+            continue
+        fi
+        kubectl apply -f "$manifest" -n "$NAMESPACE"
+    done
+    kubectl apply -f "$FLINK_TMP/flink-deployment.yaml" -n "$NAMESPACE"
+    ok "Flink manifests applied"
+    ok "FlinkDeployment rendered with profile '$CENOTOO_PROFILE'"
+else
+    warn "Client-side profile render unavailable — applying manifests, then patching (two reconciles)"
+    kubectl apply -f "$MANIFEST_DIR/04-flink/" -n "$NAMESPACE"
+    ok "Flink manifests applied"
+    APPLY_PROFILE_AFTER_APPLY="true"
+fi
 
-info "Restarting Flink JobManager pod to pick up SQL Gateway sidecar ..."
-kubectl delete pod -n "$NAMESPACE" \
-    -l "app=cenotoo-flink,component=jobmanager" \
-    --ignore-not-found >/dev/null
-ok "JobManager pod deleted — operator will recreate it"
+if [ "$APPLY_PROFILE_AFTER_APPLY" = "true" ]; then
+    cenotoo_profile_apply flink "$NAMESPACE"
+fi
 
-wait_for_pods_ready "app=cenotoo-flink,component=jobmanager" 300
-ok "SQL Gateway sidecar is ready"
+# No manual `kubectl delete pod` here: a spec change is what makes the operator
+# rebuild the JobManager. Deleting the pod ourselves interrupts an upgrade the
+# operator is already running and lengthens the outage.
+wait_for_flink_jobmanager 300
+ok "Flink JobManager is ready (SQL Gateway sidecar included)"
 
 # ── Step 4: Cassandra schema migration ───────────────────────────────────────
 step "4/5" "Migrate Cassandra schema (flink_jobs table)"
