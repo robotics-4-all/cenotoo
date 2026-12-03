@@ -458,14 +458,23 @@ fi
 # ---------------------------------------------------------------------------
 header "Test 6: mqtt-bridge Log Health"
 # ---------------------------------------------------------------------------
+# Two windows, because they answer different questions. `--tail=50` can prove the
+# bridge logged a connection at some point. The error scan is bounded to this
+# run: on an idle pod 50 lines reach back to pod start, so boot-time noise (a
+# first connection before credentials were ready, a broker that came up late)
+# failed a perfectly healthy bridge forever.
 BRIDGE_LOGS=$(kubectl logs -n "$NAMESPACE" deployment/cenotoo-mqtt-bridge --tail=50 2>/dev/null || echo "")
-BRIDGE_ERRORS=$(printf '%s' "$BRIDGE_LOGS" | grep -ciE 'ERROR|Exception|CRITICAL|ConnectionError|AuthenticationFailed' || true)
+# --tail=-1 is explicit on purpose: with a selector and no --tail, kubectl
+# defaults to 10 lines per pod, which would silently narrow the error scan.
+BRIDGE_LOGS_RECENT=$(kubectl logs -n "$NAMESPACE" deployment/cenotoo-mqtt-bridge --tail=-1 --since=10m 2>/dev/null || echo "")
+BRIDGE_ERRORS=$(printf '%s' "$BRIDGE_LOGS_RECENT" | grep -ciE 'ERROR|Exception|CRITICAL|ConnectionError|AuthenticationFailed' || true)
 BRIDGE_CONNECTED=$(printf '%s' "$BRIDGE_LOGS" | grep -ci 'Connected\|connected to' || true)
 
 if [ "${BRIDGE_ERRORS:-0}" -eq 0 ]; then
-    pass "mqtt-bridge logs: no errors in last 50 lines"
+    pass "mqtt-bridge logs: no errors during this run"
 else
-    fail "mqtt-bridge logs: $BRIDGE_ERRORS error(s) found in last 50 lines"
+    fail "mqtt-bridge logs: $BRIDGE_ERRORS error(s) during this run"
+    printf '%s\n' "$BRIDGE_LOGS_RECENT" | grep -iE 'ERROR|Exception|CRITICAL|ConnectionError|AuthenticationFailed' | tail -5 | sed 's/^/         /'
 fi
 
 if [ "${BRIDGE_CONNECTED:-0}" -gt 0 ]; then
@@ -474,12 +483,13 @@ else
     info "mqtt-bridge: no 'connected' message in recent logs (may be old startup)"
 fi
 
-AUTH_LOGS=$(kubectl logs -n "$NAMESPACE" "$MOSQ_POD" -c mqtt-auth --tail=30 2>/dev/null || echo "")
+AUTH_LOGS=$(kubectl logs -n "$NAMESPACE" "$MOSQ_POD" -c mqtt-auth --tail=-1 --since=10m 2>/dev/null || echo "")
 AUTH_ERRORS=$(printf '%s' "$AUTH_LOGS" | grep -ciE 'ERROR|Exception|CRITICAL' || true)
 if [ "${AUTH_ERRORS:-0}" -eq 0 ]; then
-    pass "mqtt-auth logs: no errors in last 30 lines"
+    pass "mqtt-auth logs: no errors during this run"
 else
-    fail "mqtt-auth logs: $AUTH_ERRORS error(s) found in last 30 lines"
+    fail "mqtt-auth logs: $AUTH_ERRORS error(s) during this run"
+    printf '%s\n' "$AUTH_LOGS" | grep -iE 'ERROR|Exception|CRITICAL' | tail -5 | sed 's/^/         /'
 fi
 
 # ---------------------------------------------------------------------------
