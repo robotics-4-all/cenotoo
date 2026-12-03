@@ -444,7 +444,7 @@ header "Test 6: Bridge Log Health"
 # pod 50 lines reach back to pod start, so boot-time noise failed a perfectly
 # healthy bridge forever.
 BRIDGE_LOGS=$(kubectl logs -n "$NAMESPACE" "pod/$COAP_POD" --tail=50 2>/dev/null || echo "")
-BRIDGE_LOGS_RECENT=$(kubectl logs -n "$NAMESPACE" "pod/$COAP_POD" --since=10m 2>/dev/null || echo "")
+BRIDGE_LOGS_RECENT=$(kubectl logs -n "$NAMESPACE" "pod/$COAP_POD" --tail=-1 --since=10m 2>/dev/null || echo "")
 BRIDGE_ERRORS=$(printf '%s' "$BRIDGE_LOGS_RECENT" | grep -cE '\[(ERROR|CRITICAL)\]|Exception|Traceback|ConnectionError' || true)
 BRIDGE_STARTED=$(printf '%s' "$BRIDGE_LOGS" | grep -ci 'CoAP server listening\|HTTP health server started' || true)
 

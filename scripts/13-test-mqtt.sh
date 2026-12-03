@@ -464,7 +464,9 @@ header "Test 6: mqtt-bridge Log Health"
 # first connection before credentials were ready, a broker that came up late)
 # failed a perfectly healthy bridge forever.
 BRIDGE_LOGS=$(kubectl logs -n "$NAMESPACE" deployment/cenotoo-mqtt-bridge --tail=50 2>/dev/null || echo "")
-BRIDGE_LOGS_RECENT=$(kubectl logs -n "$NAMESPACE" deployment/cenotoo-mqtt-bridge --since=10m 2>/dev/null || echo "")
+# --tail=-1 is explicit on purpose: with a selector and no --tail, kubectl
+# defaults to 10 lines per pod, which would silently narrow the error scan.
+BRIDGE_LOGS_RECENT=$(kubectl logs -n "$NAMESPACE" deployment/cenotoo-mqtt-bridge --tail=-1 --since=10m 2>/dev/null || echo "")
 BRIDGE_ERRORS=$(printf '%s' "$BRIDGE_LOGS_RECENT" | grep -ciE 'ERROR|Exception|CRITICAL|ConnectionError|AuthenticationFailed' || true)
 BRIDGE_CONNECTED=$(printf '%s' "$BRIDGE_LOGS" | grep -ci 'Connected\|connected to' || true)
 
@@ -481,7 +483,7 @@ else
     info "mqtt-bridge: no 'connected' message in recent logs (may be old startup)"
 fi
 
-AUTH_LOGS=$(kubectl logs -n "$NAMESPACE" "$MOSQ_POD" -c mqtt-auth --since=10m 2>/dev/null || echo "")
+AUTH_LOGS=$(kubectl logs -n "$NAMESPACE" "$MOSQ_POD" -c mqtt-auth --tail=-1 --since=10m 2>/dev/null || echo "")
 AUTH_ERRORS=$(printf '%s' "$AUTH_LOGS" | grep -ciE 'ERROR|Exception|CRITICAL' || true)
 if [ "${AUTH_ERRORS:-0}" -eq 0 ]; then
     pass "mqtt-auth logs: no errors during this run"
