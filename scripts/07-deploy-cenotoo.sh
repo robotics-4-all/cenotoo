@@ -16,6 +16,8 @@ NAMESPACE="${CENOTOO_NAMESPACE:-cenotoo}"
 
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/domain.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/profile.sh"
 
 info()  { printf '\033[1;34m[INFO]\033[0m  %s\n' "$*"; }
 ok()    { printf '\033[1;32m[OK]\033[0m    %s\n' "$*"; }
@@ -190,11 +192,13 @@ kubectl apply -f "$MANIFEST_DIR/01-secrets/" -n "$NAMESPACE"
 
 info "Applying Kafka (Strimzi) ..."
 kubectl apply -f "$MANIFEST_DIR/02-kafka/" -n "$NAMESPACE"
+cenotoo_profile_apply kafka "$NAMESPACE"
 wait_for_pods "$NAMESPACE" "strimzi.io/cluster=cenotoo-kafka,strimzi.io/kind=Kafka" 600 1
 ok "Kafka is running"
 
 info "Applying Cassandra ..."
 kubectl apply -f "$MANIFEST_DIR/03-cassandra/" -n "$NAMESPACE"
+cenotoo_profile_apply cassandra "$NAMESPACE"
 wait_for_cassandra "$NAMESPACE" 300
 ok "Cassandra is ready"
 
@@ -213,6 +217,7 @@ info "Initializing Cassandra schema ..."
 
 info "Applying Flink ..."
 kubectl apply -f "$MANIFEST_DIR/04-flink/" -n "$NAMESPACE"
+cenotoo_profile_apply flink "$NAMESPACE"
 
 info "Applying consumers ..."
 kubectl apply -f "$MANIFEST_DIR/05-consumers/" -n "$NAMESPACE"

@@ -31,6 +31,8 @@ export KUBECONFIG="${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 
 # shellcheck disable=SC1091
 source "$SCRIPT_DIR/lib/domain.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/lib/profile.sh"
 cenotoo_load_config
 cenotoo_derive_hosts
 
@@ -58,10 +60,24 @@ run_cql() {
 wait_for_pods_ready() {
     local label="$1" timeout="${2:-180}"
     info "Waiting for pods ($label) to be ready ..."
-    kubectl wait pod -n "$NAMESPACE" -l "$label" \
+    if kubectl wait pod -n "$NAMESPACE" -l "$label" \
         --for=condition=Ready \
-        --timeout="${timeout}s" >/dev/null 2>&1 || \
-        fail "Pods ($label) not ready within ${timeout}s"
+        --timeout="${timeout}s" >/dev/null 2>&1; then
+        return 0
+    fi
+    warn "Pods ($label) not ready within ${timeout}s — collecting diagnostics ..."
+    kubectl get pods -n "$NAMESPACE" -l "$label" -o wide || true
+    local pod
+    for pod in $(kubectl get pods -n "$NAMESPACE" -l "$label" -o name 2>/dev/null); do
+        echo ""
+        echo "--- $pod (events) ---"
+        kubectl describe "$pod" -n "$NAMESPACE" 2>/dev/null | sed -n '/^Events:/,$p' || true
+    done
+    if kubectl get events -n "$NAMESPACE" --field-selector reason=FailedScheduling 2>/dev/null | grep -qi 'insufficient memory'; then
+        warn "Cause: node is out of schedulable memory."
+        warn "Fix: scripts/apply-profile.sh --profile small   (or resize the VM)"
+    fi
+    fail "Pods ($label) not ready within ${timeout}s"
 }
 
 wait_for_deployment() {
@@ -142,6 +158,8 @@ step "3/5" "Apply Flink manifests and wait for SQL Gateway"
 info "Applying Flink manifests (deployment + SQL Gateway service) ..."
 kubectl apply -f "$MANIFEST_DIR/04-flink/" -n "$NAMESPACE"
 ok "Flink manifests applied"
+
+cenotoo_profile_apply flink "$NAMESPACE"
 
 info "Restarting Flink JobManager pod to pick up SQL Gateway sidecar ..."
 kubectl delete pod -n "$NAMESPACE" \
