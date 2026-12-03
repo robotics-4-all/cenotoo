@@ -129,99 +129,124 @@ EXISTING_ORG=$(run_psql_cmd \
 if [ "${EXISTING_ORG:-0}" -gt 0 ]; then
     ok "Organization already exists — skipping"
 else
-    echo ""
-    info "No organization found. Set up the organization."
-    echo ""
-
-    printf "  Organization name [cenotoo]: "
-    read -r _org_input
-    ORG_NAME="${_org_input:-cenotoo}"
+    # install.sh calls this script with a piped stdin, so a prompt here would
+    # hang or abort the step. Default the name and only ask for a real TTY.
+    ORG_NAME="${CENOTOO_ORG_NAME:-cenotoo}"
+    if [ -t 0 ]; then
+        echo ""
+        info "No organization found. Set up the organization."
+        echo ""
+        printf "  Organization name [%s]: " "$ORG_NAME"
+        read -r _org_input
+        ORG_NAME="${_org_input:-$ORG_NAME}"
+    else
+        info "No organization found — using '$ORG_NAME' (CENOTOO_ORG_NAME)"
+    fi
+    ESCAPED_ORG="${ORG_NAME//\'/\'\'}"
 
     run_psql_cmd "
 INSERT INTO organization (id, organization_name, description, tags, creation_date)
-VALUES ('${ORG_ID}'::uuid, '${ORG_NAME}', '', ARRAY[]::TEXT[], NOW())
+VALUES ('${ORG_ID}'::uuid, '${ESCAPED_ORG}', '', ARRAY[]::TEXT[], NOW())
 ON CONFLICT (id) DO NOTHING;
 " >/dev/null
-    ok "Organization created: $ORG_NAME"
+
+    ORG_SEEDED=$(run_psql_cmd "SELECT COUNT(*) FROM organization WHERE id = '${ORG_ID}'::uuid;")
+    case "${ORG_SEEDED:-}" in
+        1|[2-9]*) ok "Organization ready: $ORG_NAME" ;;
+        *) fail "Organization ${ORG_ID} is missing after the INSERT — a different org already uses the name '$ORG_NAME'" ;;
+    esac
 fi
 
 # ---------------------------------------------------------------------------
 # Seed admin user
 # ---------------------------------------------------------------------------
 info "Seeding admin user ..."
-EXISTING_USER=$(run_psql_cmd \
-    "SELECT COUNT(*) FROM users LIMIT 1;")
 
-if [ "${EXISTING_USER:-0}" -gt 0 ]; then
-    ok "Admin user already exists — skipping"
-else
+# Keyed on the username that was asked for, not on "the table has a user".
+# Gating on any-existing-user meant a database holding the legacy
+# 'nostradamus' row silently skipped the account the operator requested, the
+# installer reported success, and every authenticated call kept returning 401.
+# See init-cassandra-schema.sh for the stdin rationale: this script also runs
+# under install.sh -> tee, so honor env vars or fail cleanly rather than
+# hanging in an interactive read loop.
+ADMIN_USER="${CENOTOO_ADMIN_USERNAME:-}"
+ADMIN_PASS="${CENOTOO_ADMIN_PASSWORD:-}"
+
+if [ -z "$ADMIN_USER" ] || [ -z "$ADMIN_PASS" ]; then
+    if [ ! -t 0 ]; then
+        fail "No TTY and CENOTOO_ADMIN_USERNAME/CENOTOO_ADMIN_PASSWORD not set"
+        fail "Set both env vars before running this script in non-interactive mode"
+        exit 1
+    fi
+    echo ""
+    info "Create the superadmin account."
     echo ""
 
-    # See init-cassandra-schema.sh for the rationale: this script also runs
-    # under install.sh -> tee, so stdin is not a TTY. Honor env vars or fail
-    # cleanly instead of hanging in an interactive read loop.
-    ADMIN_USER="${CENOTOO_ADMIN_USERNAME:-}"
-    ADMIN_PASS="${CENOTOO_ADMIN_PASSWORD:-}"
-
-    if [ -z "$ADMIN_USER" ] || [ -z "$ADMIN_PASS" ]; then
-        if [ ! -t 0 ]; then
-            fail "No TTY and CENOTOO_ADMIN_USERNAME/CENOTOO_ADMIN_PASSWORD not set"
-            fail "Set both env vars before running this script in non-interactive mode"
-            exit 1
-        fi
-        info "No users found. Create the initial admin account."
-        echo ""
-
-        if [ -z "$ADMIN_USER" ]; then
-            # No hard-coded default: the caller (install.sh) asks for it, and
-            # this name must match .secrets/credentials.txt and the tests.
-            while [ -z "$ADMIN_USER" ]; do
-                printf "  Admin username: "
-                read -r ADMIN_USER
-                [ -z "$ADMIN_USER" ] && warn "Username cannot be empty"
-            done
-        fi
-
-        while [ -z "$ADMIN_PASS" ]; do
-            printf "  Admin password: "
-            read -rs ADMIN_PASS
-            echo ""
-            [ -z "$ADMIN_PASS" ] && warn "Password cannot be empty"
+    if [ -z "$ADMIN_USER" ]; then
+        # No hard-coded default: the caller (install.sh) asks for it, and this
+        # name must match .secrets/credentials.txt and the tests.
+        while [ -z "$ADMIN_USER" ]; do
+            printf "  Admin username: "
+            read -r ADMIN_USER
+            [ -z "$ADMIN_USER" ] && warn "Username cannot be empty"
         done
-    else
-        info "Using admin credentials from CENOTOO_ADMIN_USERNAME/PASSWORD env vars"
     fi
 
-    ADMIN_UUID=$(python3 -c "import uuid; print(uuid.uuid4())" 2>/dev/null || true)
-    HASHED=$(python3 -c "
+    while [ -z "$ADMIN_PASS" ]; do
+        printf "  Admin password: "
+        read -rs ADMIN_PASS
+        echo ""
+        [ -z "$ADMIN_PASS" ] && warn "Password cannot be empty"
+    done
+else
+    info "Using admin credentials from CENOTOO_ADMIN_USERNAME/PASSWORD env vars"
+fi
+
+ADMIN_UUID=$(python3 -c "import uuid; print(uuid.uuid4())" 2>/dev/null || true)
+HASHED=$(python3 -c "
 import bcrypt, sys
 h = bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode()
 print(h)
 " "$ADMIN_PASS" 2>/dev/null || true)
 
-    if [ -z "$HASHED" ] || [ -z "$ADMIN_UUID" ]; then
-        # Falling through here used to leave an empty users table while the
-        # script printed success, so every authenticated call 401'd later.
-        warn "Cannot seed admin user '$ADMIN_USER': python3-bcrypt is required to hash the password"
-        fail "Install it (sudo apt-get install python3-bcrypt) and re-run this script"
-    fi
+if [ -z "$HASHED" ] || [ -z "$ADMIN_UUID" ]; then
+    # Falling through here used to leave an empty users table while the script
+    # printed success, so every authenticated call 401'd later.
+    warn "Cannot seed admin user '$ADMIN_USER': python3-bcrypt is required to hash the password"
+    fail "Install it (sudo apt-get install python3-bcrypt) and re-run this script"
+fi
 
-    ESCAPED_HASH="${HASHED//\'/\'\'}"
-    ESCAPED_USER="${ADMIN_USER//\'/\'\'}"
-    run_psql_cmd "
+ESCAPED_HASH="${HASHED//\'/\'\'}"
+ESCAPED_USER="${ADMIN_USER//\'/\'\'}"
+# Upsert rather than insert-or-ignore: install.sh regenerates the admin
+# password on a non-resume re-run, and DO NOTHING left the old hash in place
+# while the new password was written to disk — an account nobody can log into.
+run_psql_cmd "
 INSERT INTO users (id, organization_id, username, password, role, creation_date)
 VALUES ('${ADMIN_UUID}'::uuid, '${ORG_ID}'::uuid, '${ESCAPED_USER}', '${ESCAPED_HASH}', 'superadmin', NOW())
-ON CONFLICT (username) DO NOTHING;
+ON CONFLICT (username) DO UPDATE
+    SET password = EXCLUDED.password,
+        organization_id = EXCLUDED.organization_id,
+        role = 'superadmin';
 " >/dev/null
 
-    # Verify the row instead of trusting the INSERT: run_psql_cmd discards
-    # psql's stderr, so a rejected write was indistinguishable from success.
-    SEEDED=$(run_psql_cmd "SELECT COUNT(*) FROM users WHERE username = '${ESCAPED_USER}';")
-    if [ "${SEEDED:-0}" -lt 1 ]; then
-        fail "Admin user '$ADMIN_USER' was not created (see: kubectl -n cenotoo logs statefulset/cenotoo-postgres)"
-    fi
-    ok "Admin user created: $ADMIN_USER (role: superadmin)"
-fi
+# Verify the row instead of trusting the INSERT: run_psql_cmd discards psql's
+# stderr, so a rejected write was indistinguishable from success. A non-numeric
+# result must fail closed — `[ t -lt 1 ]` returns 2 and would take the else.
+SEEDED=$(run_psql_cmd "SELECT COUNT(*) FROM users WHERE username = '${ESCAPED_USER}';")
+case "${SEEDED:-}" in
+    1|[2-9]*) : ;;
+    *) fail "Admin user '$ADMIN_USER' was not created (see: kubectl -n cenotoo logs statefulset/cenotoo-postgres)" ;;
+esac
+
+LEGACY=$(run_psql_cmd "SELECT COUNT(*) FROM users WHERE username = 'nostradamus' AND username <> '${ESCAPED_USER}';")
+case "${LEGACY:-}" in
+    0|"") : ;;
+    *) warn "A legacy 'nostradamus' account also exists. Remove it with:"
+       warn "  kubectl -n ${NAMESPACE} exec ${PG_POD} -- psql -U ${PG_USER} -d ${PG_DB} -c \"DELETE FROM users WHERE username='nostradamus'\"" ;;
+esac
+
+ok "Admin user ready: $ADMIN_USER (role: superadmin)"
 
 echo ""
 ok "PostgreSQL schema initialization complete"

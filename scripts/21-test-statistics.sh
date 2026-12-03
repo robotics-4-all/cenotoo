@@ -20,7 +20,7 @@
 #  15.  Cleanup
 #
 # Credentials (override via env vars):
-#   CENOTOO_ADMIN_USERNAME   API admin username  (default: admin)
+#   CENOTOO_ADMIN_USERNAME   API admin username  (required; discovered by run-all-tests.sh)
 #   CENOTOO_ADMIN_PASSWORD   API admin password  (required)
 #
 # Prerequisites:  jq, curl, kubectl, Cenotoo deployed (07), API deployed (08)

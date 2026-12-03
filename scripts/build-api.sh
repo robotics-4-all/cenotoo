@@ -175,7 +175,7 @@ if [ "$DO_CONFIGURE" = "true" ]; then
     echo -e "  ${DIM}Press Enter to accept defaults. Secrets are written to K8s manifests.${RESET}"
     echo ""
 
-    prompt ADMIN_USERNAME "Admin username:" "admin"
+    prompt ADMIN_USERNAME "Admin username:" "cenotoo"
     prompt ADMIN_PASSWORD "Admin password:" "" true
     while [ -z "$ADMIN_PASSWORD" ]; do
         warn "Password cannot be empty"

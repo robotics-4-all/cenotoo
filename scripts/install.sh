@@ -51,6 +51,22 @@ PROFILE=""
 # and every test script must agree on it, or each authenticated call returns 401.
 DEFAULT_ADMIN_USERNAME="cenotoo"
 ADMIN_USERNAME="${ADMIN_USERNAME:-}"
+# Remember what the caller passed explicitly: `source "$CONF_FILE"` below
+# overwrites these variables, so without a snapshot `ADMIN_USERNAME=x --resume`
+# silently loses to the saved value (and the documented override becomes a lie).
+ADMIN_USERNAME_CLI="${ADMIN_USERNAME:-}"
+ADMIN_PASSWORD_CLI="${ADMIN_PASSWORD:-}"
+
+# Rewrite the saved ADMIN_USERNAME when the resolved value differs, so an
+# aborted --resume does not re-prompt and a changed name is not reverted.
+persist_admin_username() {
+    [ -f "$CONF_FILE" ] || return 0
+    grep -q '^ADMIN_USERNAME=' "$CONF_FILE" 2>/dev/null || return 0
+    if ! grep -qx "ADMIN_USERNAME=\"$ADMIN_USERNAME\"" "$CONF_FILE" 2>/dev/null; then
+        sed -i "s|^ADMIN_USERNAME=.*|ADMIN_USERNAME=\"$ADMIN_USERNAME\"|" "$CONF_FILE" 2>/dev/null || true
+        info "Updated ADMIN_USERNAME in $CONF_FILE"
+    fi
+}
 
 # ---- Argument parsing -----------------------------------------------------
 MODE="install"
@@ -289,10 +305,15 @@ if [ "$RESUME" = "true" ]; then
     source "$CONF_FILE"
     [ -n "$PROFILE_ARG" ] && PROFILE="$PROFILE_ARG"
     : "${RUN_FULL_TESTS:=false}"
+    # An explicit ADMIN_USERNAME=.../ADMIN_PASSWORD=... on the command line
+    # beats whatever the conf holds; the conf only fills what was not given.
+    [ -n "$ADMIN_USERNAME_CLI" ] && ADMIN_USERNAME="$ADMIN_USERNAME_CLI"
+    [ -n "$ADMIN_PASSWORD_CLI" ] && ADMIN_PASSWORD="$ADMIN_PASSWORD_CLI"
     [ -n "${ADMIN_USERNAME:-}" ] || ADMIN_USERNAME="$(saved_admin_username)"
     # Confs written before the username was asked for carry the placeholder
-    # "nostradamus" — never propagate it into a new seed.
-    if [ "${ADMIN_USERNAME:-}" = "nostradamus" ]; then
+    # "nostradamus" — never propagate it into a new seed. An explicit override
+    # of that name is honoured, since it is then a deliberate choice.
+    if [ "${ADMIN_USERNAME:-}" = "nostradamus" ] && [ -z "$ADMIN_USERNAME_CLI" ]; then
         warn "Saved admin username is the legacy placeholder 'nostradamus' — ignoring it."
         ADMIN_USERNAME=""
     fi
@@ -338,14 +359,20 @@ else
 
     # ---- Admin account ---------------------------------------------------
     # Asked explicitly: this name is seeded into PostgreSQL, written to
-    # .secrets/credentials.txt and reused by the test runner.
-    echo ""
-    info "Admin account — the superadmin seeded into PostgreSQL."
-    prompt ADMIN_USERNAME "Cenotoo admin username" "${ADMIN_USERNAME:-$DEFAULT_ADMIN_USERNAME}"
-    while ! is_valid_admin_username "$ADMIN_USERNAME"; do
-        warn "Username must be 1-32 characters of A-Z a-z 0-9 . _ -"
-        prompt ADMIN_USERNAME "Cenotoo admin username" "$DEFAULT_ADMIN_USERNAME"
-    done
+    # .secrets/credentials.txt and reused by the test runner. Only asked when
+    # the operator did not already supply it — an unconditional new prompt
+    # would consume a line from any scripted answer stream.
+    if [ -n "$ADMIN_USERNAME_CLI" ]; then
+        info "Admin account — using '$ADMIN_USERNAME' from the environment."
+    else
+        echo ""
+        info "Admin account — the superadmin seeded into PostgreSQL."
+        prompt ADMIN_USERNAME "Cenotoo admin username" "${ADMIN_USERNAME:-$DEFAULT_ADMIN_USERNAME}"
+        while ! is_valid_admin_username "$ADMIN_USERNAME"; do
+            warn "Username must be 1-32 characters of A-Z a-z 0-9 . _ -"
+            prompt ADMIN_USERNAME "Cenotoo admin username" "$DEFAULT_ADMIN_USERNAME"
+        done
+    fi
 
     # ---- Optional components ---------------------------------------------
     echo ""
@@ -419,10 +446,12 @@ fi
 if ! is_valid_admin_username "${ADMIN_USERNAME:-}"; then
     fail "Invalid admin username '${ADMIN_USERNAME:-<unset>}' (1-32 chars of A-Z a-z 0-9 . _ -)"
 fi
-# Exported before any deploy step: configure-secrets.sh, init-*-schema.sh and
-# the test runner all read these, and none of them may guess the name.
-export CENOTOO_ADMIN_USERNAME="$ADMIN_USERNAME"
-export CENOTOO_ADMIN_PASSWORD="$ADMIN_PASSWORD"
+if [ -z "${ADMIN_PASSWORD:-}" ]; then
+    fail "No admin password configured. Set ADMIN_PASSWORD=<password> or re-run without --resume."
+fi
+# Keep .install.conf in step with the name we resolved (a --resume that
+# changed it, or a conf written before the prompt existed).
+persist_admin_username
 
 # =============================================================================
 # 3. PLAN
@@ -588,6 +617,16 @@ fi
 # CENOTOO_ADMIN_USERNAME/PASSWORD were exported in the configuration step, so
 # 07-deploy-cenotoo.sh -> init-cassandra-schema.sh finds them instead of
 # prompting (we run under tee, so stdin is not a TTY and a read would hang).
+
+# Exported only now, immediately before the scripts that read them
+# (configure-secrets.sh, init-*-schema.sh, build-images.sh, the test runner) so
+# the admin password is not in the environment of every earlier child process.
+export CENOTOO_ADMIN_USERNAME="$ADMIN_USERNAME"
+export CENOTOO_ADMIN_PASSWORD="$ADMIN_PASSWORD"
+export CENOTOO_ORG_NAME="${CENOTOO_ORG_NAME:-cenotoo}"
+# Makes smoke-test.sh fail instead of warn when it cannot verify the login —
+# "pods are up" must not pass an install whose admin account does not work.
+export CENOTOO_REQUIRE_ADMIN=1
 
 # ---- Deploy core ----------------------------------------------------------
 run_step "07-deploy-cenotoo.sh"   "Deploy Cenotoo core (Kafka, Cassandra, consumers)"

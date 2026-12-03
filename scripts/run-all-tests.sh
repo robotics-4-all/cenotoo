@@ -9,7 +9,7 @@
 #   - --list        : print suite names and exit
 #
 # Credentials:
-#   CENOTOO_ADMIN_USERNAME   API admin username  (default: admin)
+#   CENOTOO_ADMIN_USERNAME   API admin username  (required; discovered by run-all-tests.sh)
 #   CENOTOO_ADMIN_PASSWORD   API admin password
 #                            Auto-discovered from .secrets/credentials.txt
 #                            if not exported. Required in some form.

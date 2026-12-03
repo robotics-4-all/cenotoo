@@ -212,19 +212,30 @@ if [ -r "$CRED_FILE" ]; then
 fi
 
 if [ -z "$ADMIN_USERNAME" ] || [ -z "$ADMIN_PASSWORD" ]; then
-    warn "No admin credentials in $CRED_FILE or env — cannot verify login"
+    # install.sh exports CENOTOO_REQUIRE_ADMIN=1: a login it cannot verify is a
+    # failure there, not a warning. Standalone runs keep the softer behaviour.
+    if [ "${CENOTOO_REQUIRE_ADMIN:-0}" = "1" ]; then
+        fail "No admin credentials in $CRED_FILE or env — cannot verify login"
+    else
+        warn "No admin credentials in $CRED_FILE or env — cannot verify login"
+    fi
 else
-    token_status=$(kubectl exec -n "$NAMESPACE" "deploy/${RELEASE}-api" -- \
+    # The password travels on stdin, not in argv: kubectl's argv is readable by
+    # every local user through /proc/<pid>/cmdline. `timeout` keeps a wedged
+    # API pod from hanging the smoke test (and the installer) indefinitely.
+    token_status=$(printf '%s\n' "$ADMIN_PASSWORD" | timeout 45 kubectl exec -i -n "$NAMESPACE" "deploy/${RELEASE}-api" -- \
         python3 -c '
 import sys, urllib.error, urllib.parse, urllib.request
-body = urllib.parse.urlencode({"username": sys.argv[1], "password": sys.argv[2]}).encode()
+user = sys.argv[1]
+pw = sys.stdin.readline().rstrip("\n")
+body = urllib.parse.urlencode({"username": user, "password": pw}).encode()
 try:
     print(urllib.request.urlopen("http://localhost:8000/api/v1/token", data=body, timeout=15).status)
 except urllib.error.HTTPError as e:
     print(e.code)
 except Exception:
     print("000")
-' "$ADMIN_USERNAME" "$ADMIN_PASSWORD" 2>/dev/null || echo "000")
+' "$ADMIN_USERNAME" 2>/dev/null || echo "000")
 
     if [ "$token_status" = "200" ]; then
         pass "Admin user '$ADMIN_USERNAME' can obtain a token"
