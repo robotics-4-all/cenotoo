@@ -221,8 +221,10 @@ for component in cassandra-writer live-consumer; do
         -o jsonpath='{.items[0].status.containerStatuses[0].lastState.terminated.finishedAt}' \
         2>/dev/null || echo "")
 
+    # Bounded to this run: --tail=20 on an idle consumer reaches back to pod
+    # start, so a pre-run auth failure failed a healthy deployment forever.
     recent_logs=$(kubectl logs -n "$NAMESPACE" "deployment/${deploy_name}" \
-        --tail=20 2>/dev/null || echo "")
+        --tail=20 --since=10m 2>/dev/null || echo "")
     has_auth_error=$(echo "$recent_logs" | grep -ciE 'AUTHORIZATION_FAILED|AuthenticationFailed|AUTH_ERROR' || true)
 
     restarted_recently=false

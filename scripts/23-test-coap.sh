@@ -439,14 +439,20 @@ fi
 # ---------------------------------------------------------------------------
 header "Test 6: Bridge Log Health"
 # ---------------------------------------------------------------------------
+# Two windows, because they answer different questions. `--tail=50` can prove the
+# bridge started at some point. The error scan is bounded to this run: on an idle
+# pod 50 lines reach back to pod start, so boot-time noise failed a perfectly
+# healthy bridge forever.
 BRIDGE_LOGS=$(kubectl logs -n "$NAMESPACE" "pod/$COAP_POD" --tail=50 2>/dev/null || echo "")
-BRIDGE_ERRORS=$(printf '%s' "$BRIDGE_LOGS" | grep -cE '\[(ERROR|CRITICAL)\]|Exception|Traceback|ConnectionError' || true)
+BRIDGE_LOGS_RECENT=$(kubectl logs -n "$NAMESPACE" "pod/$COAP_POD" --since=10m 2>/dev/null || echo "")
+BRIDGE_ERRORS=$(printf '%s' "$BRIDGE_LOGS_RECENT" | grep -cE '\[(ERROR|CRITICAL)\]|Exception|Traceback|ConnectionError' || true)
 BRIDGE_STARTED=$(printf '%s' "$BRIDGE_LOGS" | grep -ci 'CoAP server listening\|HTTP health server started' || true)
 
 if [ "${BRIDGE_ERRORS:-0}" -eq 0 ]; then
-    pass "coap-bridge logs: no errors in last 50 lines"
+    pass "coap-bridge logs: no errors during this run"
 else
-    fail "coap-bridge logs: $BRIDGE_ERRORS error(s) found in last 50 lines"
+    fail "coap-bridge logs: $BRIDGE_ERRORS error(s) during this run"
+    printf '%s\n' "$BRIDGE_LOGS_RECENT" | grep -E '\[(ERROR|CRITICAL)\]|Exception|Traceback|ConnectionError' | tail -5 | sed 's/^/         /'
 fi
 
 if [ "${BRIDGE_STARTED:-0}" -gt 0 ]; then
