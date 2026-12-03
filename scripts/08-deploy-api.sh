@@ -79,7 +79,7 @@ kubectl get ns "$NAMESPACE" &>/dev/null || fail "Namespace '$NAMESPACE' not foun
 ok "Namespace '$NAMESPACE' exists"
 
 kubectl get svc cenotoo-kafka-kafka-bootstrap -n "$NAMESPACE" &>/dev/null || warn "Kafka not deployed — API will crash-loop until infra is ready"
-kubectl get svc cenotoo-cassandra -n "$NAMESPACE" &>/dev/null || warn "Cassandra not deployed — API will crash-loop until infra is ready"
+kubectl get svc cenotoo-cassandra-client -n "$NAMESPACE" &>/dev/null || warn "Cassandra not deployed — API will crash-loop until infra is ready"
 
 [ -z "$API_SOURCE" ] || [ ! -d "$API_SOURCE" ] && fail "cenotoo-api source not found. Set CENOTOO_API_DIR or clone it next to this repo."
 ok "API source: $API_SOURCE"

@@ -1,5 +1,6 @@
 # Headless service for Cassandra StatefulSet peer discovery.
-# Consumers connect via: cenotoo-cassandra.cenotoo.svc.cluster.local
+# Clients connect via:   cenotoo-cassandra-client.cenotoo.svc.cluster.local
+# (stable ClusterIP; see service-client.yaml — this headless VIP is for peers only)
 apiVersion: v1
 kind: Service
 metadata:

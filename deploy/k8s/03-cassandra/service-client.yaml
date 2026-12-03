@@ -1,0 +1,21 @@
+# Stable ClusterIP service for Cassandra clients (API, cassandra-writer).
+# The headless service.yaml resolves to pod IPs; python-driver caches contact
+# points at Cluster.connect(), so a Cassandra restart strands clients on a dead
+# IP while they still report Running. A ClusterIP re-routes instead. Do not
+# remove this as a duplicate of the headless service.
+apiVersion: v1
+kind: Service
+metadata:
+  name: cenotoo-cassandra-client
+  labels:
+    app.kubernetes.io/part-of: cenotoo
+    app.kubernetes.io/component: cassandra
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/component: cassandra
+    app.kubernetes.io/part-of: cenotoo
+  ports:
+    - name: cql
+      port: 9042
+      targetPort: 9042

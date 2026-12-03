@@ -32,7 +32,7 @@ spec:
             - name: KAFKA_BROKERS
               value: cenotoo-kafka-kafka-bootstrap:9092
             - name: CASSANDRA_CONTACT_POINTS
-              value: cenotoo-cassandra
+              value: cenotoo-cassandra-client
             - name: CASSANDRA_PORT
               value: "9042"
             - name: CASSANDRA_USERNAME
