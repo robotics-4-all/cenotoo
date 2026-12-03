@@ -20,6 +20,7 @@
 #   sudo ./scripts/install.sh --resume         # use saved .install.conf, no prompts
 #   sudo ./scripts/install.sh --uninstall      # remove cenotoo namespace + manifests
 #   sudo ./scripts/install.sh --no-monitoring  # force-skip monitoring
+#   sudo ./scripts/install.sh --profile small  # force small profile (auto below 26 GB)
 #   sudo ./scripts/install.sh --help
 # =============================================================================
 set -euo pipefail
@@ -39,15 +40,17 @@ LOG_FILE="$PROJECT_DIR/.install.log"
 
 # ---- Defaults / minimums --------------------------------------------------
 MIN_CPU=2
-MIN_RAM_MB=3500            # ~4 GB (allow for kernel overhead)
+MIN_RAM_MB=11000           # small profile floor (~13 GB node)
 MIN_DISK_GB=20
-RECOMMENDED_RAM_MB=15000   # ~16 GB
+STANDARD_RAM_MB=26000      # standard profile floor (~32 GB node)
+PROFILE=""
 
 # ---- Argument parsing -----------------------------------------------------
 MODE="install"
 RESUME=false
 PLAN_ONLY=false
 FORCE_NO_MONITORING=false
+PROFILE_ARG=""
 FORCE_RERUN=false
 
 usage() {
@@ -81,16 +84,19 @@ TLS exposure (ingress-tls mode):
 EOF
 }
 
-for arg in "$@"; do
-    case "$arg" in
+while [ $# -gt 0 ]; do
+    case "$1" in
         --plan-only)     PLAN_ONLY=true ;;
         --resume)        RESUME=true ;;
         --force)         FORCE_RERUN=true ;;
         --uninstall)     MODE="uninstall" ;;
         --no-monitoring) FORCE_NO_MONITORING=true ;;
+        --profile)       PROFILE_ARG="${2:-}"; shift ;;
+        --profile=*)     PROFILE_ARG="${1#*=}" ;;
         -h|--help)       usage; exit 0 ;;
-        *) fail "Unknown option: $arg (try --help)" ;;
+        *) fail "Unknown option: $1 (try --help)" ;;
     esac
+    shift
 done
 
 is_done() {
@@ -162,12 +168,29 @@ ok "CPU: $CPU_COUNT cores"
 # RAM
 RAM_MB="$(awk '/^MemTotal:/ { printf "%d\n", $2/1024 }' /proc/meminfo)"
 if [ "$RAM_MB" -lt "$MIN_RAM_MB" ]; then
-    fail "RAM: ${RAM_MB} MB (minimum $((MIN_RAM_MB / 1024)) GB required)"
+    fail "RAM: ${RAM_MB} MB — too small. The small profile needs $((MIN_RAM_MB / 1024)) GB, the standard profile $((STANDARD_RAM_MB / 1024)) GB."
 fi
-if [ "$RAM_MB" -lt "$RECOMMENDED_RAM_MB" ]; then
-    warn "RAM: ${RAM_MB} MB (less than $((RECOMMENDED_RAM_MB / 1024)) GB recommended — consider --no-monitoring)"
-else
-    ok "RAM: ${RAM_MB} MB"
+
+if [ -z "$PROFILE_ARG" ] && [ -z "$PROFILE" ] && [ -f "$CONF_FILE" ]; then
+    PROFILE="$(grep -E '^PROFILE=' "$CONF_FILE" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true)"
+fi
+
+if [ -n "$PROFILE_ARG" ]; then
+    PROFILE="$PROFILE_ARG"
+elif [ -z "$PROFILE" ]; then
+    if [ "$RAM_MB" -lt "$STANDARD_RAM_MB" ]; then
+        PROFILE="small"
+    else
+        PROFILE="standard"
+    fi
+fi
+
+case "$PROFILE" in
+    standard|small) ok "RAM: ${RAM_MB} MB (profile: $PROFILE)" ;;
+    *) fail "Unknown profile '$PROFILE' (expected: standard|small)" ;;
+esac
+if [ "$PROFILE" = "small" ]; then
+    warn "Profile 'small': reduced Flink/Kafka/Cassandra memory, 1 TaskManager, less JVM headroom."
 fi
 
 # Disk (root partition free space)
@@ -231,6 +254,7 @@ if [ "$RESUME" = "true" ]; then
     info "Loading saved configuration from $CONF_FILE"
     # shellcheck disable=SC1090
     source "$CONF_FILE"
+    [ -n "$PROFILE_ARG" ] && PROFILE="$PROFILE_ARG"
     : "${RUN_FULL_TESTS:=false}"
     ok "Configuration loaded"
 else
@@ -278,7 +302,9 @@ else
         INSTALL_MONITORING=false
         info "Monitoring: skipped (--no-monitoring)"
     else
-        prompt_yesno INSTALL_MONITORING "Install Prometheus + Grafana monitoring stack? (~2 GB RAM)" "y"
+        DEFAULT_MONITORING="y"
+        [ "$PROFILE" = "small" ] && DEFAULT_MONITORING="n"
+        prompt_yesno INSTALL_MONITORING "Install Prometheus + Grafana monitoring stack? (~2 GB RAM)" "$DEFAULT_MONITORING"
     fi
     prompt_yesno INSTALL_MQTT      "Install MQTT bridge (Mosquitto)?" "y"
     prompt_yesno INSTALL_COAP      "Install CoAP bridge?"             "y"
@@ -309,6 +335,7 @@ CASSANDRA_PASSWORD="$CASSANDRA_PASSWORD"
 POSTGRES_PASSWORD="$POSTGRES_PASSWORD"
 ADMIN_USERNAME="${ADMIN_USERNAME:-nostradamus}"
 ADMIN_PASSWORD="$ADMIN_PASSWORD"
+PROFILE="$PROFILE"
 INSTALL_MONITORING=$INSTALL_MONITORING
 INSTALL_MQTT=$INSTALL_MQTT
 INSTALL_COAP=$INSTALL_COAP
@@ -335,6 +362,8 @@ PLAN+=("05-install-flink-operator.sh       → Flink operator")
 PLAN+=("06-install-monitoring.sh           → Prometheus + Grafana")
 PLAN+=("configure-secrets.sh               → write K8s Secret manifests")
 PLAN+=("07-deploy-cenotoo.sh               → namespace + Kafka + Cassandra + consumers + API")
+[ "$PROFILE" = "small" ] && \
+PLAN+=("  (profile: small)                  → lowered Kafka/Cassandra/Flink memory requests")
 PLAN+=("24-deploy-postgres.sh              → PostgreSQL metadata store")
 PLAN+=("08-deploy-api.sh                   → REST API")
 [ "$INSTALL_MQTT" = "true" ] && \
@@ -355,6 +384,7 @@ done
 echo ""
 echo -e "  ${BOLD}Configuration:${RESET}"
 echo -e "    Exposure mode : ${BOLD}$EXPOSE_MODE${RESET}"
+echo -e "    Profile       : ${BOLD}$PROFILE${RESET}"
 [ -n "$DOMAIN" ]      && echo -e "    Domain        : ${BOLD}$DOMAIN${RESET}"
 [ -n "$TLS_EMAIL" ]   && echo -e "    LE email      : ${BOLD}$TLS_EMAIL${RESET}"
 echo -e "    Monitoring    : $INSTALL_MONITORING"
@@ -434,6 +464,7 @@ if kubectl get pvc -n cenotoo data-cenotoo-cassandra-0 &>/dev/null; then
     info "If you want a fresh password, delete the PVC first: kubectl -n cenotoo delete pvc data-cenotoo-cassandra-0"
 fi
 export CENOTOO_JWT_SECRET="$JWT_SECRET"
+export CENOTOO_PROFILE="$PROFILE"
 export CENOTOO_API_KEY_SECRET="$API_KEY_SECRET"
 export CENOTOO_CASSANDRA_PASSWORD="$CASSANDRA_PASSWORD"
 export CENOTOO_POSTGRES_PASSWORD="$POSTGRES_PASSWORD"
