@@ -10,7 +10,7 @@
 #   # the SDK (conftest.py exports it as SSL_CERT_FILE for httpx).
 #   CENOTOO_CA_BUNDLE=deploy/k8s/.local-ca/ca.crt \
 #   CENOTOO_BASE_URL=https://api.cenotoo.local \
-#   CENOTOO_USERNAME=nostradamus CENOTOO_PASSWORD=... ./run-e2e.sh
+#   CENOTOO_USERNAME=<admin-username> CENOTOO_PASSWORD=... ./run-e2e.sh
 # =============================================================================
 set -euo pipefail
 
@@ -30,7 +30,6 @@ cred_field() {
         | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//'
 }
 USERNAME="${CENOTOO_USERNAME:-$(cred_field 'ADMIN_USERNAME|CENOTOO_ADMIN_USERNAME' || true)}"
-USERNAME="${USERNAME:-nostradamus}"
 PASSWORD="${CENOTOO_PASSWORD:-$(cred_field 'ADMIN_PASSWORD|CENOTOO_ADMIN_PASSWORD' || true)}"
 export CENOTOO_USERNAME="$USERNAME"
 
@@ -41,10 +40,11 @@ pass() { printf '\033[1;32m  PASS\033[0m  %s\n' "$*"; passed=$((passed + 1)); }
 fail() { printf '\033[1;31m  FAIL\033[0m  %s\n' "$*"; failed=$((failed + 1)); }
 info() { printf '\033[1;34m  ....\033[0m  %s\n' "$*"; }
 
-# Username is optional: the API seeds a single admin account (default
-# "nostradamus"); only the password is required.
+# The username is discovered from .secrets/credentials.txt when not exported —
+# install.sh asks for it, so no value can be assumed.
 missing=()
 [ -z "$BASE_URL" ] && missing+=("CENOTOO_BASE_URL")
+[ -z "$USERNAME" ] && missing+=("CENOTOO_USERNAME")
 [ -z "$PASSWORD" ] && missing+=("CENOTOO_PASSWORD")
 if [ "${#missing[@]}" -gt 0 ]; then
     echo "Usage: CENOTOO_BASE_URL=<url> CENOTOO_PASSWORD=<pass> [CENOTOO_USERNAME=<user>] $0"

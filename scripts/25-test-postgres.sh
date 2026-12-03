@@ -12,7 +12,7 @@
 #   7. PostgreSQL log health (no ERROR/FATAL in recent logs)
 #
 # Credentials (override via env vars):
-#   CENOTOO_ADMIN_USERNAME   API admin username  (default: admin)
+#   CENOTOO_ADMIN_USERNAME   API admin username  (required; discovered by run-all-tests.sh)
 #   CENOTOO_ADMIN_PASSWORD   API admin password  (required — no default)
 #
 # Prerequisites:
@@ -267,7 +267,8 @@ fi
 # ---------------------------------------------------------------------------
 header "API Authentication"
 # ---------------------------------------------------------------------------
-ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-nostradamus}"
+ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-}"
+: "${ADMIN_USERNAME:?CENOTOO_ADMIN_USERNAME is not set — export it, or run scripts/run-all-tests.sh which discovers it from .secrets/credentials.txt}"
 ADMIN_PASSWORD="${CENOTOO_ADMIN_PASSWORD}"
 
 if [ "$PF_OK" -eq 0 ]; then

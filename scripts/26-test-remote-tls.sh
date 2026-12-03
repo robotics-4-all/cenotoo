@@ -24,7 +24,7 @@
 #   CENOTOO_CA_BUNDLE       PEM CA bundle for the ingress certificate
 #                           (self-signed mode). Unset → system trust store.
 #   CENOTOO_USERNAME        API user               (default: discovered from
-#                           .secrets/credentials.txt, else "nostradamus")
+#                           .secrets/credentials.txt; required if absent)
 #   CENOTOO_ADMIN_PASSWORD  API password           (falls back to CENOTOO_PASSWORD,
 #                           then to .secrets/credentials.txt)
 #   CENOTOO_CREDENTIALS_FILE Override the credentials file path
@@ -67,8 +67,8 @@ ORG_NAME_OVERRIDE="${CENOTOO_ORG_NAME:-}"
 TIMEOUT_S="${REMOTE_E2E_TIMEOUT_S:-90}"
 
 # install.sh records the seeded admin account here (chmod 600). Discover it so a
-# deployment whose username is NOT the default (nostradamus) still works: the
-# credentials file wins over the built-in default, env export wins over both.
+# deployment whose username is not the conventional one still works: the
+# credentials file wins over the environment, env export wins over both.
 CRED_FILE="${CENOTOO_CREDENTIALS_FILE:-$PROJECT_DIR/.secrets/credentials.txt}"
 cred_field() {
     local key="$1"
@@ -77,7 +77,7 @@ cred_field() {
         | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//'
 }
 USERNAME="${CENOTOO_USERNAME:-$(cred_field 'ADMIN_USERNAME|CENOTOO_ADMIN_USERNAME' || true)}"
-USERNAME="${USERNAME:-nostradamus}"
+: "${USERNAME:?Set CENOTOO_USERNAME or provide a readable .secrets/credentials.txt}"
 PASSWORD="${CENOTOO_ADMIN_PASSWORD:-${CENOTOO_PASSWORD:-$(cred_field 'ADMIN_PASSWORD|CENOTOO_ADMIN_PASSWORD' || true)}}"
 
 WITH_E2E=false
@@ -361,7 +361,7 @@ if [ -z "$ORG_NAME" ]; then
     ORG_HTTP=$(_api GET "${API_V1}/organization" -H "$AUTH_HEADER")
     if [ "$ORG_HTTP" != "200" ]; then
         # Older API builds only expose the name-scoped route.
-        ORG_HTTP=$(_api GET "${API_V1}/organization/nostradamus" -H "$AUTH_HEADER")
+        ORG_HTTP=$(_api GET "${API_V1}/organization/${USERNAME}" -H "$AUTH_HEADER")
     fi
     if [ "$ORG_HTTP" = "200" ]; then
         ORG_NAME=$(jq -r '.organization_name // .name // ""' "$_RESP_FILE" 2>/dev/null || true)

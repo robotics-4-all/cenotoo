@@ -8,7 +8,7 @@
 #
 # Usage:
 #   sudo ./scripts/reset-admin.sh
-#   CENOTOO_ADMIN_USERNAME=nostradamus CENOTOO_ADMIN_PASSWORD=newpass \
+#   CENOTOO_ADMIN_USERNAME=<username> CENOTOO_ADMIN_PASSWORD=newpass \
 #       sudo ./scripts/reset-admin.sh    # non-interactive
 # =============================================================================
 set -euo pipefail
@@ -242,41 +242,49 @@ echo ""
 # ---------------------------------------------------------------------------
 # Sync install config + credentials file so run-all-tests.sh auto-discovery
 # keeps working without manual exports. Without this, .install.conf /
-# .secrets/credentials.txt drift from Postgres (e.g. admin -> nostradamus)
+# .secrets/credentials.txt drift from Postgres (e.g. admin -> renamed)
 # and every API suite 401s.
 # ---------------------------------------------------------------------------
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 CONF_FILE="$PROJECT_DIR/.install.conf"
 CRED_FILE="$PROJECT_DIR/.secrets/credentials.txt"
+
+# set_key <file> <key> <value> — replace (or append) a KEY=value line.
+# sed cannot do this safely here: '/' is its delimiter and generated secrets are
+# base64, so a password containing '/' aborted the sync with
+# "unknown option to `s`" and left credentials.txt on the old username. '&' and
+# backslashes would have been mangled silently instead of failing.
+set_key() {
+    python3 - "$1" "$2" "$3" <<'PYEOF'
+import sys
+path, key, value = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(path, "r", encoding="utf-8", errors="surrogateescape") as fh:
+    lines = fh.read().splitlines()
+out, found = [], False
+for line in lines:
+    if line.startswith(key + "="):
+        out.append(key + "=" + value)
+        found = True
+    else:
+        out.append(line)
+if not found:
+    out.append(key + "=" + value)
+with open(path, "w", encoding="utf-8", errors="surrogateescape") as fh:
+    fh.write("\n".join(out) + "\n")
+PYEOF
+}
+
 if [ -f "$CONF_FILE" ] && [ -w "$CONF_FILE" ]; then
-    if grep -qE '^ADMIN_USERNAME=' "$CONF_FILE" 2>/dev/null; then
-        sed -i "s/^ADMIN_USERNAME=.*/ADMIN_USERNAME=\"$ADMIN_USER\"/" "$CONF_FILE"
-    else
-        printf '%s\n' "ADMIN_USERNAME=\"$ADMIN_USER\"" >> "$CONF_FILE"
-    fi
-    if grep -qE '^ADMIN_PASSWORD=' "$CONF_FILE" 2>/dev/null; then
-        sed -i "s/^ADMIN_PASSWORD=.*/ADMIN_PASSWORD=\"$ADMIN_PASS\"/" "$CONF_FILE"
-    else
-        printf '%s\n' "ADMIN_PASSWORD=\"$ADMIN_PASS\"" >> "$CONF_FILE"
-    fi
+    set_key "$CONF_FILE" ADMIN_USERNAME "\"$ADMIN_USER\""
+    set_key "$CONF_FILE" ADMIN_PASSWORD "\"$ADMIN_PASS\""
     chmod 600 "$CONF_FILE" 2>/dev/null || true
     dimtext "Synced $CONF_FILE"
 fi
 if [ -f "$CRED_FILE" ] && [ -w "$CRED_FILE" ]; then
-    for key in ADMIN_USERNAME CENOTOO_ADMIN_USERNAME; do
-        if grep -qE "^$key=" "$CRED_FILE" 2>/dev/null; then
-            sed -i "s/^$key=.*/$key=$ADMIN_USER/" "$CRED_FILE"
-        else
-            printf '%s\n' "$key=$ADMIN_USER" >> "$CRED_FILE"
-        fi
-    done
-    for key in ADMIN_PASSWORD CENOTOO_ADMIN_PASSWORD; do
-        if grep -qE "^$key=" "$CRED_FILE" 2>/dev/null; then
-            sed -i "s/^$key=.*/$key=$ADMIN_PASS/" "$CRED_FILE"
-        else
-            printf '%s\n' "$key=$ADMIN_PASS" >> "$CRED_FILE"
-        fi
-    done
+    set_key "$CRED_FILE" ADMIN_USERNAME "$ADMIN_USER"
+    set_key "$CRED_FILE" CENOTOO_ADMIN_USERNAME "$ADMIN_USER"
+    set_key "$CRED_FILE" ADMIN_PASSWORD "$ADMIN_PASS"
+    set_key "$CRED_FILE" CENOTOO_ADMIN_PASSWORD "$ADMIN_PASS"
     chmod 600 "$CRED_FILE" 2>/dev/null || true
     dimtext "Synced $CRED_FILE"
 fi

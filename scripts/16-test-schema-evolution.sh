@@ -18,7 +18,7 @@
 #  13. Cleanup
 #
 # Credentials (override via env vars):
-#   CENOTOO_ADMIN_USERNAME   API admin username     (default: admin)
+#   CENOTOO_ADMIN_USERNAME   API admin username     (required; discovered by run-all-tests.sh)
 #   CENOTOO_ADMIN_PASSWORD   API admin password     (required — no default)
 #
 # Prerequisites:
@@ -137,7 +137,8 @@ pass "API port-forward active and healthy (pid $PF_API_PID)"
 # ---------------------------------------------------------------------------
 header "API Authentication & Setup"
 # ---------------------------------------------------------------------------
-ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-nostradamus}"
+ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-}"
+: "${ADMIN_USERNAME:?CENOTOO_ADMIN_USERNAME is not set — export it, or run scripts/run-all-tests.sh which discovers it from .secrets/credentials.txt}"
 ADMIN_PASSWORD="${CENOTOO_ADMIN_PASSWORD}"
 
 AUTH_HTTP=$(_api POST "${API_BASE}/token" \
