@@ -173,9 +173,13 @@ else
         echo ""
 
         if [ -z "$ADMIN_USER" ]; then
-            printf "  Admin username [nostradamus]: "
-            read -r _input
-            ADMIN_USER="${_input:-nostradamus}"
+            # No hard-coded default: the caller (install.sh) asks for it, and
+            # this name must match .secrets/credentials.txt and the tests.
+            while [ -z "$ADMIN_USER" ]; do
+                printf "  Admin username: "
+                read -r ADMIN_USER
+                [ -z "$ADMIN_USER" ] && warn "Username cannot be empty"
+            done
         fi
 
         while [ -z "$ADMIN_PASS" ]; do
@@ -195,18 +199,28 @@ h = bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode()
 print(h)
 " "$ADMIN_PASS" 2>/dev/null || true)
 
-    if [ -n "$HASHED" ] && [ -n "$ADMIN_UUID" ]; then
-        ESCAPED_HASH="${HASHED//\'/\'\'}"
-        run_psql_cmd "
+    if [ -z "$HASHED" ] || [ -z "$ADMIN_UUID" ]; then
+        # Falling through here used to leave an empty users table while the
+        # script printed success, so every authenticated call 401'd later.
+        warn "Cannot seed admin user '$ADMIN_USER': python3-bcrypt is required to hash the password"
+        fail "Install it (sudo apt-get install python3-bcrypt) and re-run this script"
+    fi
+
+    ESCAPED_HASH="${HASHED//\'/\'\'}"
+    ESCAPED_USER="${ADMIN_USER//\'/\'\'}"
+    run_psql_cmd "
 INSERT INTO users (id, organization_id, username, password, role, creation_date)
-VALUES ('${ADMIN_UUID}'::uuid, '${ORG_ID}'::uuid, '${ADMIN_USER}', '${ESCAPED_HASH}', 'superadmin', NOW())
+VALUES ('${ADMIN_UUID}'::uuid, '${ORG_ID}'::uuid, '${ESCAPED_USER}', '${ESCAPED_HASH}', 'superadmin', NOW())
 ON CONFLICT (username) DO NOTHING;
 " >/dev/null
-        ok "Admin user created: $ADMIN_USER (role: superadmin)"
-    else
-        warn "Python bcrypt not available — install with: pip install bcrypt"
-        warn "Then re-run this script to seed the admin user"
+
+    # Verify the row instead of trusting the INSERT: run_psql_cmd discards
+    # psql's stderr, so a rejected write was indistinguishable from success.
+    SEEDED=$(run_psql_cmd "SELECT COUNT(*) FROM users WHERE username = '${ESCAPED_USER}';")
+    if [ "${SEEDED:-0}" -lt 1 ]; then
+        fail "Admin user '$ADMIN_USER' was not created (see: kubectl -n cenotoo logs statefulset/cenotoo-postgres)"
     fi
+    ok "Admin user created: $ADMIN_USER (role: superadmin)"
 fi
 
 echo ""

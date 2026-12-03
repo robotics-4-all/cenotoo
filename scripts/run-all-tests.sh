@@ -133,7 +133,7 @@ dimtext "Namespace : $NAMESPACE"
 dimtext "Release   : $RELEASE"
 
 # ── Credential auto-discovery ────────────────────────────────────────────────
-ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-nostradamus}"
+ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-}"
 
 CRED_FILE="$PROJECT_DIR/.secrets/credentials.txt"
 
@@ -142,7 +142,7 @@ CRED_FILE="$PROJECT_DIR/.secrets/credentials.txt"
 # The runner is normally invoked right after install on the same host,
 # so this saves users from having to re-export creds every session. Username
 # discovery prevents the common case where install/init seeded a name other
-# than the built-in default ("nostradamus") and breaks every API-based suite.
+# than a guessed default and breaks every API-based suite.
 if [ -r "$CRED_FILE" ]; then
     if [ -z "${CENOTOO_ADMIN_USERNAME:-}" ]; then
         D_USER="$(grep -E '^(ADMIN_USERNAME|CENOTOO_ADMIN_USERNAME)=' "$CRED_FILE" 2>/dev/null | head -1 | cut -d= -f2- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//')"
@@ -159,7 +159,14 @@ if [ -r "$CRED_FILE" ]; then
         fi
     fi
 fi
-ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-nostradamus}"
+ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-}"
+
+if [ -z "${ADMIN_USERNAME}" ]; then
+    warn "CENOTOO_ADMIN_USERNAME is not set and could not be auto-discovered."
+    warn "install.sh writes it to .secrets/credentials.txt; otherwise export it:"
+    warn "  CENOTOO_ADMIN_USERNAME=<name> $0"
+    fail "Cannot continue without the admin username."
+fi
 
 if [ -z "${CENOTOO_ADMIN_PASSWORD:-}" ]; then
     warn "CENOTOO_ADMIN_PASSWORD is not set and could not be auto-discovered."

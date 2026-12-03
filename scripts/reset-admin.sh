@@ -8,7 +8,7 @@
 #
 # Usage:
 #   sudo ./scripts/reset-admin.sh
-#   CENOTOO_ADMIN_USERNAME=nostradamus CENOTOO_ADMIN_PASSWORD=newpass \
+#   CENOTOO_ADMIN_USERNAME=<username> CENOTOO_ADMIN_PASSWORD=newpass \
 #       sudo ./scripts/reset-admin.sh    # non-interactive
 # =============================================================================
 set -euo pipefail
@@ -242,7 +242,7 @@ echo ""
 # ---------------------------------------------------------------------------
 # Sync install config + credentials file so run-all-tests.sh auto-discovery
 # keeps working without manual exports. Without this, .install.conf /
-# .secrets/credentials.txt drift from Postgres (e.g. admin -> nostradamus)
+# .secrets/credentials.txt drift from Postgres (e.g. admin -> renamed)
 # and every API suite 401s.
 # ---------------------------------------------------------------------------
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"

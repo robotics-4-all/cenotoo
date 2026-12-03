@@ -267,7 +267,8 @@ fi
 # ---------------------------------------------------------------------------
 header "API Authentication"
 # ---------------------------------------------------------------------------
-ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-nostradamus}"
+ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-}"
+: "${ADMIN_USERNAME:?CENOTOO_ADMIN_USERNAME is not set — export it, or run scripts/run-all-tests.sh which discovers it from .secrets/credentials.txt}"
 ADMIN_PASSWORD="${CENOTOO_ADMIN_PASSWORD}"
 
 if [ "$PF_OK" -eq 0 ]; then

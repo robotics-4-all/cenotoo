@@ -194,6 +194,47 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+header "Admin Account (PostgreSQL seed)"
+# ---------------------------------------------------------------------------
+# The API resolves users from PostgreSQL only, and nothing inside the cluster
+# creates the first one. An empty users table leaves every pod healthy and every
+# authenticated call 401, so pods being Ready is not enough: prove a login works.
+CRED_FILE="${CENOTOO_CREDENTIALS_FILE:-$(cd "$(dirname "$0")/.." && pwd)/.secrets/credentials.txt}"
+ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-}"
+ADMIN_PASSWORD="${CENOTOO_ADMIN_PASSWORD:-}"
+if [ -r "$CRED_FILE" ]; then
+    if [ -z "$ADMIN_USERNAME" ]; then
+        ADMIN_USERNAME="$(grep -m1 -E '^(CENOTOO_ADMIN_USERNAME|ADMIN_USERNAME)=' "$CRED_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+    fi
+    if [ -z "$ADMIN_PASSWORD" ]; then
+        ADMIN_PASSWORD="$(grep -m1 -E '^(CENOTOO_ADMIN_PASSWORD|ADMIN_PASSWORD)=' "$CRED_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+    fi
+fi
+
+if [ -z "$ADMIN_USERNAME" ] || [ -z "$ADMIN_PASSWORD" ]; then
+    warn "No admin credentials in $CRED_FILE or env — cannot verify login"
+else
+    token_status=$(kubectl exec -n "$NAMESPACE" "deploy/${RELEASE}-api" -- \
+        python3 -c '
+import sys, urllib.error, urllib.parse, urllib.request
+body = urllib.parse.urlencode({"username": sys.argv[1], "password": sys.argv[2]}).encode()
+try:
+    print(urllib.request.urlopen("http://localhost:8000/api/v1/token", data=body, timeout=15).status)
+except urllib.error.HTTPError as e:
+    print(e.code)
+except Exception:
+    print("000")
+' "$ADMIN_USERNAME" "$ADMIN_PASSWORD" 2>/dev/null || echo "000")
+
+    if [ "$token_status" = "200" ]; then
+        pass "Admin user '$ADMIN_USERNAME' can obtain a token"
+    else
+        fail "Admin user '$ADMIN_USERNAME' cannot authenticate (POST /api/v1/token → $token_status)"
+        printf '\033[1;33m         Seed it with: sudo ./scripts/init-postgres-schema.sh (or sudo ./scripts/reset-admin.sh)\033[0m\n'
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 header "Summary"
 # ---------------------------------------------------------------------------
 total=$((passed + failed + warnings))

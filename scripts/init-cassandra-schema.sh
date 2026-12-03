@@ -244,9 +244,13 @@ else
         echo ""
 
         if [ -z "$ADMIN_USER" ]; then
-            printf "  Admin username [nostradamus]: "
-            read -r _input
-            ADMIN_USER="${_input:-nostradamus}"
+            # No hard-coded default: the caller (install.sh) asks for it, and
+            # this name must match .secrets/credentials.txt and the tests.
+            while [ -z "$ADMIN_USER" ]; do
+                printf "  Admin username: "
+                read -r ADMIN_USER
+                [ -z "$ADMIN_USER" ] && warn "Username cannot be empty"
+            done
         fi
 
         while [ -z "$ADMIN_PASS" ]; do
@@ -259,9 +263,9 @@ else
         info "Using admin credentials from CENOTOO_ADMIN_USERNAME/PASSWORD env vars"
     fi
 
-    # `|| true` is required because `set -e` is on: a missing bcrypt module
-    # makes python3 exit non-zero, which would otherwise abort the entire
-    # deploy. We want to fall through to the warn-and-continue branch below.
+    # `|| true` keeps `set -e` from aborting on the subshell; the result is
+    # checked explicitly below, because a missing bcrypt module must fail the
+    # seed rather than quietly leave no admin account behind.
     ADMIN_UUID=$(python3 -c "import uuid; print(uuid.uuid4())" 2>/dev/null || true)
     HASHED=$(python3 -c "
 import bcrypt, sys
@@ -269,14 +273,14 @@ h = bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode()
 print(h)
 " "$ADMIN_PASS" 2>/dev/null || true)
 
-    if [ -n "$HASHED" ] && [ -n "$ADMIN_UUID" ]; then
-        printf "INSERT INTO metadata.user (id, organization_id, username, password, role) VALUES (%s, %s, '%s', '%s', 'superadmin');\n" \
-            "$ADMIN_UUID" "$ORG_ID" "$ADMIN_USER" "$HASHED" | run_cql
-        ok "Admin user created: $ADMIN_USER (role: superadmin)"
-    else
-        warn "Python bcrypt not available — install with: pip install bcrypt"
-        warn "Then re-run this script to seed the admin user"
+    if [ -z "$HASHED" ] || [ -z "$ADMIN_UUID" ]; then
+        warn "Cannot seed admin user '$ADMIN_USER': python3-bcrypt is required to hash the password"
+        fail "Install it (sudo apt-get install python3-bcrypt) and re-run this script"
     fi
+
+    printf "INSERT INTO metadata.user (id, organization_id, username, password, role) VALUES (%s, %s, '%s', '%s', 'superadmin');\n" \
+        "$ADMIN_UUID" "$ORG_ID" "$ADMIN_USER" "$HASHED" | run_cql
+    ok "Admin user created: $ADMIN_USER (role: superadmin)"
 fi
 
 echo ""

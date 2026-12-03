@@ -136,7 +136,8 @@ pass "API port-forward active (pid $PF_API_PID)"
 # ---------------------------------------------------------------------------
 header "API Authentication & Setup"
 # ---------------------------------------------------------------------------
-ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-nostradamus}"
+ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-}"
+: "${ADMIN_USERNAME:?CENOTOO_ADMIN_USERNAME is not set — export it, or run scripts/run-all-tests.sh which discovers it from .secrets/credentials.txt}"
 ADMIN_PASSWORD="${CENOTOO_ADMIN_PASSWORD}"
 
 AUTH_HTTP=$(_api POST "${API_BASE}/token" \
