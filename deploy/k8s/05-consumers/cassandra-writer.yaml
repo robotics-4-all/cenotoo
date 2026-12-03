@@ -26,7 +26,7 @@ spec:
             - name: KAFKA_BOOTSTRAP_SERVERS
               value: cenotoo-kafka-kafka-bootstrap:9092
             - name: CASSANDRA_CONTACT_POINTS
-              value: cenotoo-cassandra
+              value: cenotoo-cassandra-client
             - name: CASSANDRA_USERNAME
               valueFrom:
                 secretKeyRef:
