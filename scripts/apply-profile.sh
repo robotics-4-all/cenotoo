@@ -10,6 +10,7 @@
 #   sudo ./scripts/apply-profile.sh --profile small     # shrink to ~13 GB host
 #   sudo ./scripts/apply-profile.sh --profile standard  # restore manifest values
 #   sudo ./scripts/apply-profile.sh --check             # report only, no changes
+#   sudo ./scripts/apply-profile.sh                     # auto-detect from node RAM
 #   sudo ./scripts/apply-profile.sh --profile small --dry-run
 #
 # Exit codes: 0 ok, 1 error, 2 profile does not fit the node.
@@ -47,6 +48,17 @@ if [ -n "$PROFILE_ARG" ]; then
 fi
 if [ "$DRY_RUN" = "true" ]; then
     export CENOTOO_PROFILE_DRY_RUN=1
+fi
+
+# Neither --profile, nor CENOTOO_PROFILE/PROFILE, nor .install.conf names a
+# profile? Guess from node allocatable memory rather than silently assuming
+# 'standard' on a host that cannot possibly run it.
+if [ -z "$PROFILE_ARG" ] && [ -z "${CENOTOO_PROFILE:-}" ] && [ -z "${PROFILE:-}" ] \
+   && ! grep -qE '^PROFILE=' "${CONF_FILE:-$PROJECT_DIR/.install.conf}" 2>/dev/null; then
+    if detected="$(cenotoo_profile_detect)"; then
+        export CENOTOO_PROFILE="$detected"
+        info "No profile configured — detected '$detected' from node allocatable memory"
+    fi
 fi
 
 cenotoo_profile_load

@@ -84,6 +84,34 @@ kubectl get pods -n cenotoo -o wide | grep -Ev 'Running|Completed'
 `cenotoo_profile_check_fit`. TaskManagers are only created when a Flink job is
 submitted (session cluster), so the check counts them as pending until then.
 
+## Why the profile is folded in before apply
+
+`11-deploy-flink-jobs.sh` renders the `FlinkDeployment` with the profile already
+applied (`kubectl patch --local -f ... -o yaml`) and applies that, instead of
+applying the manifest and patching the live CR afterwards. Patching after the
+apply makes the operator reconcile the same resource twice
+(`standard -> small`), and each reconcile scales the JobManager Deployment to
+zero and deletes it. The second cycle can consume the operator's full ~297 s
+deletion timeout, during which no JobManager pod exists at all — the deploy then
+fails with "no resources found" even though the node has memory to spare.
+
+When the local render is unavailable (an old kubectl that cannot patch a custom
+resource offline) the script falls back to apply-then-patch and says so.
+
+The script also waits on the operator's own verdict
+(`status.jobManagerDeploymentStatus == READY`) instead of on pods: a selector
+with zero matches and a terminating predecessor both make `kubectl wait` report
+the wrong thing. On failure it prints the JobManager pods and *their* events; it
+never greps namespace-wide events, where stale `FailedScheduling` warnings from
+earlier attempts survive and get misattributed to the current pod.
+
+## Choosing a profile automatically
+
+`install.sh` picks a profile from total RAM (`>= 26 GB` standard, else small).
+`apply-profile.sh` with no `--profile`, no `CENOTOO_PROFILE`/`PROFILE` and no
+`PROFILE=` line in `.install.conf` now reads the node's allocatable memory and
+picks the same way, so `--check` cannot recommend a profile the host cannot run.
+
 ## Why not swap
 
 Kubernetes schedules against physical memory only. Adding swap does not clear
