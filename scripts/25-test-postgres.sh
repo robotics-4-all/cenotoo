@@ -424,15 +424,22 @@ fi
 # ---------------------------------------------------------------------------
 header "PostgreSQL Log Health"
 # ---------------------------------------------------------------------------
+# Two windows, because they answer different questions. `--tail=50` proves the
+# server reached "ready to accept connections" at some point. The FATAL scan is
+# bounded to this run: on an idle database 50 lines reach back to pod start, so
+# boot-time noise (a client connecting before the password was applied, "the
+# database system is starting up") failed a perfectly healthy cluster forever.
 PG_LOGS=$(kubectl logs -n "$NAMESPACE" "pod/$PG_POD" --tail=50 2>/dev/null || echo "")
-PG_FATAL=$(printf '%s' "$PG_LOGS" | grep -E 'FATAL|PANIC' | grep -vcE 'shutting down|terminating connection' || true)
+PG_LOGS_RECENT=$(kubectl logs -n "$NAMESPACE" "pod/$PG_POD" --since=10m 2>/dev/null || echo "")
+PG_FATAL=$(printf '%s' "$PG_LOGS_RECENT" | grep -E 'FATAL|PANIC' | grep -vcE 'shutting down|terminating connection' || true)
 PG_ERRORS=$(printf '%s' "$PG_LOGS" | grep -cE '\bERROR\b' || true)
 PG_STARTED=$(printf '%s' "$PG_LOGS" | grep -ci 'database system is ready to accept connections' || true)
 
 if [ "${PG_FATAL:-0}" -eq 0 ]; then
-    pass "PostgreSQL logs: no FATAL/PANIC in last 50 lines"
+    pass "PostgreSQL logs: no FATAL/PANIC during this run"
 else
-    fail "PostgreSQL logs: $PG_FATAL FATAL/PANIC message(s) in last 50 lines"
+    fail "PostgreSQL logs: $PG_FATAL FATAL/PANIC message(s) during this run"
+    printf '%s\n' "$PG_LOGS_RECENT" | grep -E 'FATAL|PANIC' | tail -5 | sed 's/^/         /'
 fi
 if [ "${PG_ERRORS:-0}" -eq 0 ]; then
     pass "PostgreSQL logs: no ERROR messages in last 50 lines"
