@@ -12,7 +12,12 @@
 #   - Enumerated SAN list (ruling R1): api, dashboard, mqtt always; coap
 #     only when enabled. NO wildcard SAN — HTTP-01 cannot issue one
 #     (RFC 8555; risk R-D). No DNS-01 solver anywhere (Task 5 Must NOT).
-#   - `rotationPolicy: Always` + `usages: [server auth]` exactly as specified.
+#   - `usages: [server auth]`.
+#   - NO `spec.rotationPolicy`: that field only exists in cert-manager >= 1.18,
+#     while scripts/02-install-cert-manager.sh pins v1.17.2, whose CRD rejects
+#     unknown fields with strict decoding (`Unknown field "spec.rotationPolicy"`).
+#     On <= 1.17 a renewing certificate reuses its private key; add this back
+#     only together with a cert-manager upgrade.
 #
 # COAP CONDITIONAL CONTRACT (Task 9 implements): the line marked
 #   `# __CENOTOO_COAP_SAN__` is a placeholder, NOT valid dnsNames content.
@@ -53,6 +58,5 @@ spec:
     - ${CENOTOO_DASHBOARD_HOST}
     - ${CENOTOO_MQTT_HOST}
     # __CENOTOO_COAP_SAN__
-  rotationPolicy: Always
   usages:
     - server auth
