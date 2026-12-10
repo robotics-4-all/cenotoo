@@ -281,9 +281,9 @@ if [ -f "$CONF_FILE" ] && [ -w "$CONF_FILE" ]; then
     dimtext "Synced $CONF_FILE"
 fi
 if [ -f "$CRED_FILE" ] && [ -w "$CRED_FILE" ]; then
-    set_key "$CRED_FILE" ADMIN_USERNAME "$ADMIN_USER"
+    # Canonical spelling only — install.sh writes just these, and the readers
+    # prefer them over any bare ADMIN_* line left by an older install.
     set_key "$CRED_FILE" CENOTOO_ADMIN_USERNAME "$ADMIN_USER"
-    set_key "$CRED_FILE" ADMIN_PASSWORD "$ADMIN_PASS"
     set_key "$CRED_FILE" CENOTOO_ADMIN_PASSWORD "$ADMIN_PASS"
     chmod 600 "$CRED_FILE" 2>/dev/null || true
     dimtext "Synced $CRED_FILE"

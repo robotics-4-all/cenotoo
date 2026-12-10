@@ -139,6 +139,28 @@ mark_done() {
     fi
 }
 
+# saved_secret <KEY> — read a value persisted by a previous run.
+saved_secret() {
+    [ -f "$CONF_FILE" ] || return 0
+    grep -m1 "^$1=" "$CONF_FILE" 2>/dev/null | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true
+}
+
+# unmark_done <script>... — forget that these steps already ran.
+# Regenerating a secret without re-running the step that applies it leaves the
+# cluster holding the previous value while the config and credentials files
+# describe the new one: every login then fails and nothing in the output says
+# why. Rotating a secret therefore has to invalidate the steps below.
+unmark_done() {
+    [ -f "$STATE_FILE" ] || return 0
+    local script tmp
+    tmp="$(mktemp)"
+    for script in "$@"; do
+        grep -vxF "$script" "$STATE_FILE" > "$tmp" || true
+        cat "$tmp" > "$STATE_FILE"
+    done
+    rm -f "$tmp"
+}
+
 # ---- Admin username helpers ----------------------------------------------
 is_valid_admin_username() {
     case "$1" in
@@ -152,7 +174,9 @@ is_valid_admin_username() {
 saved_admin_username() {
     local v=""
     if [ -r "$SECRETS_OUT_FILE" ]; then
-        v="$(grep -m1 -E '^(CENOTOO_ADMIN_USERNAME|ADMIN_USERNAME)=' "$SECRETS_OUT_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+        # Canonical spelling first; the bare alias is only what older files have.
+        v="$(grep -m1 '^CENOTOO_ADMIN_USERNAME=' "$SECRETS_OUT_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+        [ -n "$v" ] || v="$(grep -m1 '^ADMIN_USERNAME=' "$SECRETS_OUT_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
     fi
     if [ -z "$v" ] && [ -r "$CONF_FILE" ]; then
         v="$(grep -m1 -E '^ADMIN_USERNAME=' "$CONF_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
@@ -348,14 +372,46 @@ else
     fi
 
     # ---- Secrets (hybrid: auto-generate, allow override) ------------------
-    echo ""
-    info "Secret generation — press Enter to auto-generate, or paste a value."
-    echo ""
-    prompt_secret JWT_SECRET           "JWT signing secret"          "auto"
-    prompt_secret API_KEY_SECRET       "API key signing secret"      "auto"
-    prompt_secret CASSANDRA_PASSWORD   "Cassandra superuser password" "auto"
-    prompt_secret POSTGRES_PASSWORD    "PostgreSQL password"          "auto"
-    prompt_secret ADMIN_PASSWORD       "Cenotoo admin user password"  "auto"
+    # A previous run's secrets are already written into the cluster: k8s
+    # Secrets, the Cassandra and PostgreSQL credentials, and the bcrypt hash in
+    # the users table. Minting new ones while the steps that apply them are
+    # marked complete — as this script used to do on every non-resume run —
+    # produces a credentials file that matches nothing. So reuse is the
+    # default and rotation is an explicit request.
+    if [ -f "$CONF_FILE" ] && [ -n "$(saved_secret JWT_SECRET)" ]; then
+        echo ""
+        warn "Existing secrets found in $CONF_FILE (they are already applied to this cluster)."
+        prompt_yesno ROTATE_SECRETS "Generate NEW secrets? Rotates JWT/API keys, Cassandra + PostgreSQL passwords and the admin password" "n"
+    else
+        ROTATE_SECRETS=true
+    fi
+
+    if [ "$ROTATE_SECRETS" = "true" ]; then
+        echo ""
+        info "Secret generation — press Enter to auto-generate, or paste a value."
+        echo ""
+        prompt_secret JWT_SECRET           "JWT signing secret"          "auto"
+        prompt_secret API_KEY_SECRET       "API key signing secret"      "auto"
+        prompt_secret CASSANDRA_PASSWORD   "Cassandra superuser password" "auto"
+        prompt_secret POSTGRES_PASSWORD    "PostgreSQL password"          "auto"
+        prompt_secret ADMIN_PASSWORD       "Cenotoo admin user password"  "auto"
+        # The new values only reach the cluster if the steps that apply them
+        # run again; --resume/step markers would otherwise skip every one.
+        unmark_done configure-secrets.sh 24-deploy-postgres.sh \
+                    init-postgres-schema.sh 07-deploy-cenotoo.sh \
+                    init-cassandra-schema.sh 08-deploy-api.sh
+    else
+        JWT_SECRET="$(saved_secret JWT_SECRET)"
+        API_KEY_SECRET="$(saved_secret API_KEY_SECRET)"
+        CASSANDRA_PASSWORD="$(saved_secret CASSANDRA_PASSWORD)"
+        POSTGRES_PASSWORD="$(saved_secret POSTGRES_PASSWORD)"
+        ADMIN_PASSWORD="$(saved_secret ADMIN_PASSWORD)"
+        ok "Reusing the stored secrets — the running cluster is left as it is."
+        if [ -z "$ADMIN_PASSWORD" ]; then
+            warn "No ADMIN_PASSWORD stored in $CONF_FILE — needed to seed the admin account."
+            prompt_secret ADMIN_PASSWORD "Cenotoo admin user password" "auto"
+        fi
+    fi
 
     # ---- Admin account ---------------------------------------------------
     # Asked explicitly: this name is seeded into PostgreSQL, written to
@@ -634,7 +690,15 @@ run_step "24-deploy-postgres.sh"  "Deploy PostgreSQL metadata store"
 # The API reads users from PostgreSQL only, and neither postgres/init.sql nor
 # the API's startup path inserts a user. Without this step the users table is
 # empty and every authenticated call — including the whole test suite — 401s.
-run_step "init-postgres-schema.sh" "Seed PostgreSQL schema + admin user"
+# Deliberately NOT run_step: the upsert is idempotent, and skipping it is how
+# the users table kept a hash that no longer matched the configured password.
+hr
+info "→ Seed PostgreSQL schema + admin user"
+hr
+if ! "$SCRIPT_DIR/init-postgres-schema.sh"; then
+    fail "Step failed: Seed PostgreSQL schema + admin user  (see $LOG_FILE)"
+fi
+mark_done "init-postgres-schema.sh"
 run_step "08-deploy-api.sh"       "Deploy REST API"
 
 # ---- Optional bridges -----------------------------------------------------
@@ -742,10 +806,10 @@ JWT_SECRET=$JWT_SECRET
 API_KEY_SECRET=$API_KEY_SECRET
 CASSANDRA_PASSWORD=$CASSANDRA_PASSWORD
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
-ADMIN_USERNAME=$ADMIN_USERNAME
-ADMIN_PASSWORD=$ADMIN_PASSWORD
-# Aliases matching the env vars the test scripts expect (run-all-tests.sh reads
-# either ADMIN_* or CENOTOO_ADMIN_* from this file, env export wins).
+# Single spelling per credential: every consumer reads the CENOTOO_ prefixed
+# names (the test scripts derive their bare ADMIN_* locals from them). Writing
+# both spellings made the file carry two copies of one secret, and the readers
+# took whichever line came first.
 CENOTOO_ADMIN_USERNAME=$ADMIN_USERNAME
 CENOTOO_ADMIN_PASSWORD=$ADMIN_PASSWORD
 EOF

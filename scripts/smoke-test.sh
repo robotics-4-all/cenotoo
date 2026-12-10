@@ -203,11 +203,15 @@ CRED_FILE="${CENOTOO_CREDENTIALS_FILE:-$(cd "$(dirname "$0")/.." && pwd)/.secret
 ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-}"
 ADMIN_PASSWORD="${CENOTOO_ADMIN_PASSWORD:-}"
 if [ -r "$CRED_FILE" ]; then
+    # Canonical spelling first, then the bare alias older files carry. Grep by
+    # pattern alone honoured whichever line came first, so the alias won.
     if [ -z "$ADMIN_USERNAME" ]; then
-        ADMIN_USERNAME="$(grep -m1 -E '^(CENOTOO_ADMIN_USERNAME|ADMIN_USERNAME)=' "$CRED_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+        ADMIN_USERNAME="$(grep -m1 '^CENOTOO_ADMIN_USERNAME=' "$CRED_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+        [ -n "$ADMIN_USERNAME" ] || ADMIN_USERNAME="$(grep -m1 '^ADMIN_USERNAME=' "$CRED_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
     fi
     if [ -z "$ADMIN_PASSWORD" ]; then
-        ADMIN_PASSWORD="$(grep -m1 -E '^(CENOTOO_ADMIN_PASSWORD|ADMIN_PASSWORD)=' "$CRED_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+        ADMIN_PASSWORD="$(grep -m1 '^CENOTOO_ADMIN_PASSWORD=' "$CRED_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+        [ -n "$ADMIN_PASSWORD" ] || ADMIN_PASSWORD="$(grep -m1 '^ADMIN_PASSWORD=' "$CRED_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
     fi
 fi
 
