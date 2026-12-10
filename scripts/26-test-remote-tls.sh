@@ -131,6 +131,8 @@ curl_tls() { curl "${CURL_BASE[@]}" ${RESOLVE_OPTS[@]+"${RESOLVE_OPTS[@]}"} "$@"
 
 _RESP_FILE="$(mktemp)"
 CERT_PEM="$(mktemp)"
+CHAIN_PEM="$(mktemp)"
+CHAIN_TAIL_PEM="$(mktemp)"
 PROJECT_ID=""
 TOKEN=""
 
@@ -141,7 +143,7 @@ cleanup() {
             "${API_V1}/projects/${PROJECT_ID}" \
             -H "Authorization: Bearer ${TOKEN}" 2>/dev/null || true
     fi
-    rm -f "$_RESP_FILE" "$CERT_PEM"
+    rm -f "$_RESP_FILE" "$CERT_PEM" "$CHAIN_PEM" "$CHAIN_TAIL_PEM"
 }
 trap cleanup EXIT
 
@@ -238,21 +240,32 @@ header "Certificate Chain + SANs"
 PROBE_HOST="${NODE_IP:-$API_HOST}"
 
 if openssl s_client -connect "${PROBE_HOST}:443" -servername "$API_HOST" -showcerts \
-        </dev/null 2>/dev/null | openssl x509 -outform PEM >"$CERT_PEM" 2>/dev/null \
-        && [ -s "$CERT_PEM" ]; then
-    pass "Fetched server certificate from ${PROBE_HOST}:443 (SNI ${API_HOST})"
+        </dev/null 2>/dev/null >"$CHAIN_PEM" \
+        && grep -q "BEGIN CERTIFICATE" "$CHAIN_PEM"; then
+    # -showcerts emits the leaf first, then its intermediates. A CA-issued leaf
+    # cannot be verified on its own: its issuer lives in an intermediate that the
+    # system trust store does not carry, so the rest of the chain must be passed
+    # as -untrusted. A leaf-only `openssl verify` therefore always fails.
+    awk '/BEGIN CERTIFICATE/{n++} n==1' "$CHAIN_PEM" >"$CERT_PEM"
+    awk '/BEGIN CERTIFICATE/{n++} n>1' "$CHAIN_PEM" >"$CHAIN_TAIL_PEM"
+    pass "Fetched server certificate chain from ${PROBE_HOST}:443 (SNI ${API_HOST})"
 else
     fail "Could not fetch a server certificate from ${PROBE_HOST}:443"
 fi
 
 if [ -s "$CERT_PEM" ]; then
+    intermediates="$(grep -c "BEGIN CERTIFICATE" "$CHAIN_TAIL_PEM" || true)"
+    verify_args=()
+    if [ "${intermediates:-0}" -gt 0 ]; then
+        verify_args+=(-untrusted "$CHAIN_TAIL_PEM")
+    fi
     if [ -n "$CA_BUNDLE" ]; then
-        verify_out="$(openssl verify -CAfile "$CA_BUNDLE" "$CERT_PEM" 2>&1 || true)"
+        verify_out="$(openssl verify -CAfile "$CA_BUNDLE" ${verify_args[@]+"${verify_args[@]}"} "$CERT_PEM" 2>&1 || true)"
     else
-        verify_out="$(openssl verify "$CERT_PEM" 2>&1 || true)"
+        verify_out="$(openssl verify ${verify_args[@]+"${verify_args[@]}"} "$CERT_PEM" 2>&1 || true)"
     fi
     if printf '%s' "$verify_out" | grep -q ": OK"; then
-        pass "Certificate chain verifies against the configured CA bundle"
+        pass "Certificate chain verifies (leaf + ${intermediates:-0} intermediate(s))"
     else
         fail "Certificate chain does NOT verify: $(printf '%s' "$verify_out" | head -n1)"
     fi
