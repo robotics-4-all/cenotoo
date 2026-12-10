@@ -255,6 +255,21 @@ else
         printf 'CENOTOO_NAMESPACE=%s\n' "${CENOTOO_NAMESPACE:-cenotoo}"
         printf 'CENOTOO_ACME_SERVER=%s\n' "${CENOTOO_ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}"
         printf 'CENOTOO_COAP_ENABLED=%s\n' "${CENOTOO_COAP_ENABLED:-false}"
+        # Host overrides must survive the rewrite, otherwise the next run
+        # silently derives api./dashboard./mqtt.<base> and mints a cert for
+        # names the deployment does not use.
+        if [ -n "${CENOTOO_API_HOST:-}" ]; then
+            printf 'CENOTOO_API_HOST=%s\n' "$CENOTOO_API_HOST"
+        fi
+        if [ -n "${CENOTOO_DASHBOARD_HOST:-}" ]; then
+            printf 'CENOTOO_DASHBOARD_HOST=%s\n' "$CENOTOO_DASHBOARD_HOST"
+        fi
+        if [ -n "${CENOTOO_MQTT_HOST:-}" ]; then
+            printf 'CENOTOO_MQTT_HOST=%s\n' "$CENOTOO_MQTT_HOST"
+        fi
+        if [ -n "${CENOTOO_COAP_HOST:-}" ]; then
+            printf 'CENOTOO_COAP_HOST=%s\n' "$CENOTOO_COAP_HOST"
+        fi
     } > "$CENOTOO_ENV_FILE"
     chmod 0644 "$CENOTOO_ENV_FILE"
     ok "Wrote $CENOTOO_ENV_FILE (mode 0644)."
