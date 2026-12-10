@@ -98,6 +98,30 @@ ok "Public API host: ${CENOTOO_API_HOST} (deprecated: legacy NodePort http://<no
 
 prompt API_URL "API URL (VITE_API_URL):" "$DEFAULT_API_URL"
 
+# A value without a scheme is not an origin, and the SPA resolves it as a path
+# segment: 'api.example.com' became
+#   https://dash.example.com/api.example.com/api/v1/token
+# which the dashboard ingress answers with 405, so the login form failed while
+# curl against the API returned 200. Require an explicit scheme.
+case "$API_URL" in
+    *://*) ;;
+    "")
+        fail "API URL is empty — expected the public API origin, e.g. $DEFAULT_API_URL"
+        ;;
+    *)
+        warn "'$API_URL' has no scheme — using https://$API_URL"
+        API_URL="https://$API_URL"
+        ;;
+esac
+case "$API_URL" in
+    http://*|https://*) ;;
+    *) fail "API URL must start with http:// or https:// (got '$API_URL')." ;;
+esac
+# Tolerate a pasted endpoint instead of a bare origin.
+API_URL="${API_URL%/}"
+API_URL="${API_URL%/api/v1}"
+API_URL="${API_URL%/}"
+
 echo ""
 info "Writing VITE_API_URL=${API_URL} to .env.production ..."
 printf 'VITE_API_URL=%s\n' "$API_URL" > "$DASHBOARD_SOURCE/.env.production"
@@ -125,6 +149,21 @@ ok "Built ${BOLD}${FULL_IMAGE}${RESET} in ${BUILD_DURATION}s"
 IMAGE_SIZE=$(docker image inspect "$FULL_IMAGE" --format='{{.Size}}' 2>/dev/null || echo "0")
 IMAGE_SIZE_MB=$((IMAGE_SIZE / 1024 / 1024))
 dimtext "Image size: ${IMAGE_SIZE_MB}MB"
+
+# The endpoint is a build-time constant, so a build that ignored it produces an
+# image that cannot log in. Prove the string is in the bundle before deploying.
+WEB_ROOT="/usr/share/nginx/html"
+info "Verifying the bundle embeds ${API_URL} ..."
+if docker run --rm --entrypoint sh "$FULL_IMAGE" -c "test -d $WEB_ROOT" >/dev/null 2>&1; then
+    if docker run --rm --entrypoint sh "$FULL_IMAGE" \
+        -c "grep -rqF -- '$API_URL' $WEB_ROOT" >/dev/null 2>&1; then
+        ok "Bundle points at ${API_URL}"
+    else
+        fail "Bundle at ${WEB_ROOT} does not contain ${API_URL}. The dashboard build ignored the endpoint — check that its Dockerfile copies .env.production before running the build."
+    fi
+else
+    warn "Cannot verify the baked endpoint: ${WEB_ROOT} is not present in the image."
+fi
 
 # ── Step 4: Import into k3s ──────────────────────────────────────────────────
 step 4 "Import into k3s"
