@@ -70,15 +70,21 @@ TIMEOUT_S="${REMOTE_E2E_TIMEOUT_S:-90}"
 # deployment whose username is not the conventional one still works: the
 # credentials file wins over the environment, env export wins over both.
 CRED_FILE="${CENOTOO_CREDENTIALS_FILE:-$PROJECT_DIR/.secrets/credentials.txt}"
+# credit_field <key>... — first non-empty value, keys in priority order, so the
+# canonical CENOTOO_ spelling beats the bare ADMIN_* aliases older installs wrote.
 cred_field() {
-    local key="$1"
+    local key value=""
     [ -r "$CRED_FILE" ] || return 1
-    grep -E "^(${key})=" "$CRED_FILE" 2>/dev/null | head -n1 | cut -d= -f2- \
-        | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//'
+    for key in "$@"; do
+        value="$(grep -m1 "^${key}=" "$CRED_FILE" 2>/dev/null | cut -d= -f2- \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//')"
+        [ -n "$value" ] && { printf '%s\n' "$value"; return 0; }
+    done
+    return 1
 }
-USERNAME="${CENOTOO_USERNAME:-$(cred_field 'ADMIN_USERNAME|CENOTOO_ADMIN_USERNAME' || true)}"
+USERNAME="${CENOTOO_USERNAME:-$(cred_field CENOTOO_ADMIN_USERNAME ADMIN_USERNAME || true)}"
 : "${USERNAME:?Set CENOTOO_USERNAME or provide a readable .secrets/credentials.txt}"
-PASSWORD="${CENOTOO_ADMIN_PASSWORD:-${CENOTOO_PASSWORD:-$(cred_field 'ADMIN_PASSWORD|CENOTOO_ADMIN_PASSWORD' || true)}}"
+PASSWORD="${CENOTOO_ADMIN_PASSWORD:-${CENOTOO_PASSWORD:-$(cred_field CENOTOO_ADMIN_PASSWORD ADMIN_PASSWORD || true)}}"
 
 WITH_E2E=false
 if [ "${1:-}" = "--with-e2e" ]; then

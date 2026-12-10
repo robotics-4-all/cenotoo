@@ -138,21 +138,32 @@ ADMIN_USERNAME="${CENOTOO_ADMIN_USERNAME:-}"
 CRED_FILE="$PROJECT_DIR/.secrets/credentials.txt"
 
 # Auto-discover username and password from install.sh's generated credentials
-# file (accepts both ADMIN_* and CENOTOO_ADMIN_* keys; env export wins).
+# file (env export wins). Reads the CENOTOO_ prefixed key first and only falls
+# back to the bare ADMIN_* spelling that older installs wrote.
+cred_field() {
+    local key value=""
+    [ -r "$CRED_FILE" ] || return 1
+    for key in "$@"; do
+        value="$(grep -m1 "^${key}=" "$CRED_FILE" 2>/dev/null | cut -d= -f2- \
+            | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//')"
+        [ -n "$value" ] && { printf '%s\n' "$value"; return 0; }
+    done
+    return 1
+}
 # The runner is normally invoked right after install on the same host,
 # so this saves users from having to re-export creds every session. Username
 # discovery prevents the common case where install/init seeded a name other
 # than a guessed default and breaks every API-based suite.
 if [ -r "$CRED_FILE" ]; then
     if [ -z "${CENOTOO_ADMIN_USERNAME:-}" ]; then
-        D_USER="$(grep -E '^(ADMIN_USERNAME|CENOTOO_ADMIN_USERNAME)=' "$CRED_FILE" 2>/dev/null | head -1 | cut -d= -f2- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//')"
+        D_USER="$(cred_field CENOTOO_ADMIN_USERNAME ADMIN_USERNAME || true)"
         if [ -n "$D_USER" ]; then
             export CENOTOO_ADMIN_USERNAME="$D_USER"
             ok "Discovered admin username from .secrets/credentials.txt: $D_USER"
         fi
     fi
     if [ -z "${CENOTOO_ADMIN_PASSWORD:-}" ]; then
-        D_PASS="$(grep -E '^(ADMIN_PASSWORD|CENOTOO_ADMIN_PASSWORD)=' "$CRED_FILE" 2>/dev/null | head -1 | cut -d= -f2- | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e 's/^"//' -e 's/"$//')"
+        D_PASS="$(cred_field CENOTOO_ADMIN_PASSWORD ADMIN_PASSWORD || true)"
         if [ -n "$D_PASS" ]; then
             export CENOTOO_ADMIN_PASSWORD="$D_PASS"
             ok "Discovered admin password from .secrets/credentials.txt"

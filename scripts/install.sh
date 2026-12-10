@@ -174,7 +174,9 @@ is_valid_admin_username() {
 saved_admin_username() {
     local v=""
     if [ -r "$SECRETS_OUT_FILE" ]; then
-        v="$(grep -m1 -E '^(CENOTOO_ADMIN_USERNAME|ADMIN_USERNAME)=' "$SECRETS_OUT_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+        # Canonical spelling first; the bare alias is only what older files have.
+        v="$(grep -m1 '^CENOTOO_ADMIN_USERNAME=' "$SECRETS_OUT_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
+        [ -n "$v" ] || v="$(grep -m1 '^ADMIN_USERNAME=' "$SECRETS_OUT_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
     fi
     if [ -z "$v" ] && [ -r "$CONF_FILE" ]; then
         v="$(grep -m1 -E '^ADMIN_USERNAME=' "$CONF_FILE" 2>/dev/null | cut -d= -f2- | tr -d '"' || true)"
@@ -804,10 +806,10 @@ JWT_SECRET=$JWT_SECRET
 API_KEY_SECRET=$API_KEY_SECRET
 CASSANDRA_PASSWORD=$CASSANDRA_PASSWORD
 POSTGRES_PASSWORD=$POSTGRES_PASSWORD
-ADMIN_USERNAME=$ADMIN_USERNAME
-ADMIN_PASSWORD=$ADMIN_PASSWORD
-# Aliases matching the env vars the test scripts expect (run-all-tests.sh reads
-# either ADMIN_* or CENOTOO_ADMIN_* from this file, env export wins).
+# Single spelling per credential: every consumer reads the CENOTOO_ prefixed
+# names (the test scripts derive their bare ADMIN_* locals from them). Writing
+# both spellings made the file carry two copies of one secret, and the readers
+# took whichever line came first.
 CENOTOO_ADMIN_USERNAME=$ADMIN_USERNAME
 CENOTOO_ADMIN_PASSWORD=$ADMIN_PASSWORD
 EOF
