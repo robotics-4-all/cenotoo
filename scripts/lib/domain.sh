@@ -120,10 +120,19 @@ cenotoo_require_config() {
 # secret-name variable and the namespace.
 cenotoo_derive_hosts() {
     cenotoo_require_config
-    CENOTOO_API_HOST="api.${CENOTOO_BASE_DOMAIN}"
-    CENOTOO_DASHBOARD_HOST="dashboard.${CENOTOO_BASE_DOMAIN}"
-    CENOTOO_MQTT_HOST="mqtt.${CENOTOO_BASE_DOMAIN}"
-    CENOTOO_COAP_HOST="coap.${CENOTOO_BASE_DOMAIN}"
+    # Defaults are the conventional subdomains; each may be overridden in
+    # cenotoo.env (or the environment) when the DNS names already exist under
+    # a different label, e.g. CENOTOO_DASHBOARD_HOST=dash.example.com.
+    : "${CENOTOO_API_HOST:=api.${CENOTOO_BASE_DOMAIN}}"
+    : "${CENOTOO_DASHBOARD_HOST:=dashboard.${CENOTOO_BASE_DOMAIN}}"
+    : "${CENOTOO_MQTT_HOST:=mqtt.${CENOTOO_BASE_DOMAIN}}"
+    : "${CENOTOO_COAP_HOST:=coap.${CENOTOO_BASE_DOMAIN}}"
+    local _h
+    for _h in "$CENOTOO_API_HOST" "$CENOTOO_DASHBOARD_HOST" "$CENOTOO_MQTT_HOST" "$CENOTOO_COAP_HOST"; do
+        if ! _cenotoo_valid_hostname "$_h"; then
+            fail "Hostname '$_h' is not valid. Check CENOTOO_API_HOST / CENOTOO_DASHBOARD_HOST / CENOTOO_MQTT_HOST / CENOTOO_COAP_HOST in $CENOTOO_ENV_FILE."
+        fi
+    done
     CENOTOO_TLS_SECRET="cenotoo-public-tls"
     : "${CENOTOO_NAMESPACE:=cenotoo}"
     export CENOTOO_API_HOST CENOTOO_DASHBOARD_HOST CENOTOO_MQTT_HOST
