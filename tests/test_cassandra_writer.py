@@ -154,6 +154,22 @@ class TestConsumeAndStore:
 
     @patch("cassandra_writer._connect_cassandra")
     @patch("cassandra_writer.Consumer")
+    def test_consumer_refreshes_topic_metadata_quickly(self, mock_consumer_cls, mock_connect):
+        mock_connect.return_value = (MagicMock(), MagicMock())
+        consumer_instance = mock_consumer_cls.return_value
+        consumer_instance.poll.side_effect = (
+            lambda timeout: setattr(_mod, "_shutdown", True) or None
+        )
+
+        _mod._shutdown = False
+        _mod.consume_and_store()
+
+        config = mock_consumer_cls.call_args[0][0]
+        assert config["topic.metadata.refresh.interval.ms"] == 30000
+        _mod._shutdown = False
+
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
     def test_processes_message_and_commits(self, mock_consumer_cls, mock_connect):
         mock_session = MagicMock()
         mock_cluster = MagicMock()
