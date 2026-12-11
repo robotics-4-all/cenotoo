@@ -349,6 +349,19 @@ curl -N "$BASE/projects/$PROJECT/collections/<cid>/stream" \
 
 ---
 
+## 📓 Example Notebooks
+
+`examples/notebooks/` has two runnable tracks:
+
+| You have | Track |
+|---|---|
+| project UUID + API keys (no password) | `10`-`14` key-only: REST ingest/query/stats, MQTT, CoAP, devices/shadow/rules |
+| admin username/password + keys | `01`-`09` admin/JWT: provisioning and SDK walkthroughs |
+
+Start with `examples/notebooks/README.md`. The key-only track never asks for a
+password; it uses `X-API-Key` only. A project-scoped key cannot create projects
+or mint keys - use the dashboard or an admin token for those two operations.
+
 ## 🔌 Device Ingestion
 
 ### MQTT
