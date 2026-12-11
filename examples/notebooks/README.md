@@ -1,74 +1,65 @@
 # Cenotoo Example Notebooks
 
-Two tracks, picked by the credentials you hold:
+All notebooks use **API-key authentication**. There is no username/password or
+JWT step. You need an existing project UUID and at least its `master` API key;
+optional `write`/`read` keys demonstrate least privilege.
 
-| Track | Notebooks | Credential | Use when |
-|---|---|---|---|
-| **Key-only** | `10` - `14` | project UUID + `X-API-Key` (`master`/`write`/`read`) | you have API keys but no admin password |
-| **Admin / JWT** | `01` - `09` | username + password (JWT) plus API keys | you can provision projects and mint keys |
+IoTO (Nostradamus IoT Observatory) is a time-series IoT platform: devices publish
+telemetry over REST, MQTT, or CoAP; the platform stores it in Cassandra and
+exposes queries, aggregations, devices, shadows, and alert rules.
 
-IoTO (Nostradamus IoT Observatory) is a time-series IoT platform: devices
-publish telemetry over REST, MQTT, or CoAP; the platform stores it in Cassandra
-and exposes queries, aggregations, devices, shadows, and alert rules.
+## Auth model
 
-Plain `requests` is used throughout the key-only set. The admin set uses
-`nostradamus-ioto-sdk` and the same REST surface.
-
-## Why two tracks exist
-
-Cenotoo's REST API has two auth planes:
+Cenotoo has two auth planes:
 
 | Plane | Credential | Operations |
 |---|---|---|
-| Management | `POST /api/v1/token` (username/password -> JWT) | create/delete **projects**, mint/list **API keys**, user admin |
+| Management | dashboard (or JWT) | create/delete **projects**, mint/list **API keys**, user admin |
 | Data plane | `X-API-Key` scoped `read` / `write` / `master` | collections, ingest, query, statistics, stream, export, devices, shadow, rules |
 
-A project-scoped key cannot create a project or mint another key - those are
-management-plane operations. So notebooks `01`-`09`
-stop at their first provisioning cell when run with keys only; that is not a
-policy against password auth, it is the boundary of the data plane. The key-only
-notebooks start from a project and a master key that already exist (dashboard or
-admin), and never ask for a password.
+A project-scoped key cannot create a project or mint another key. Those stay in
+the dashboard. Everything the notebooks do is data-plane, so they never ask for a
+password.
 
-## Key-only notebooks (no password)
+## What you need
 
-Prerequisites:
+1. `CENOTOO_BASE_URL` — API origin, without `/api/v1`.
+2. `CENOTOO_PROJECT_ID` — project UUID from the dashboard.
+3. `CENOTOO_MASTER_KEY` — master key for that project, shown once on create.
+4. Optional `CENOTOO_WRITE_KEY` / `CENOTOO_READ_KEY`; when omitted they fall back
+   to the master key.
 
-1. a project UUID (visible in the dashboard URL),
-2. a `master` API key for that project (shown once when created),
-3. optional `write` / `read` keys - if omitted, the master key is used.
+Create the key in the dashboard's **API Keys** tab. The raw value is revealed
+once in the create/regenerate dialog; copy it then. The table shows only a
+fingerprint (`first8…last4`) afterwards.
 
-| # | Notebook | Covers |
-|---|----------|--------|
-| 10 | `10_key_only_quickstart.ipynb` | auth model, key check, scratch collection, one ingest, read-back, avg stat, cleanup |
-| 11 | `11_key_only_rest_pipeline.ipynb` | batch ingest, projections, `eq`/`gt`/`in`/`or` filters, ordering, pagination, avg/count/max/distinct over intervals, metrics, CSV export, SSE stream, delete-by-key |
-| 12 | `12_key_only_mqtt_device.ipynb` | MQTT device auth (`username=project UUID`, `password=write key`), QoS 1 publish, batch publish, wrong-topic failure |
-| 13 | `13_key_only_coap_device.ipynb` | CoAP `POST /{org}/{project}/{collection}?key=`, size/key negatives, read-back |
-| 14 | `14_key_only_devices_shadow_rules.ipynb` | device registry, `desired`/`reported`/`delta` shadow, alert rules with a disabled webhook |
-
-Run order: **10 -> 11 -> 12 / 13 -> 14**. Notebook 14 is independent of the
-others; 12 and 13 need a reachable broker/bridge.
-
-Every key-only notebook creates a uniquely named scratch collection and deletes
-it at the end. Set `CENOTOO_COLLECTION_ID` to reuse an existing collection
-instead - it is then never deleted.
-
-## Admin / JWT notebooks
+## Notebooks
 
 | # | Notebook | Covers |
 |---|----------|--------|
-| 01 | `01_rest_setup_projects_collections.ipynb` | auth, org guard, project + collection CRUD, 404 negative |
-| 02 | `02_api_keys_data_lifecycle.ipynb` | keys lifecycle, raw-key auth, send/get/statistics/delete + vanish |
-| 03 | `03_mqtt_ingestion.ipynb` | MQTT QoS 1 publish `{org}/{project}/{collection}` + SDK verify |
-| 04 | `04_coap_ingestion.ipynb` | CoAP `POST /{org}/{project}/{collection}?key=` + SDK verify |
-| 05 | `05_flink_aggregation_pipeline.ipynb` | avg(temperature) 1-min tumbling window + DELETE 404 proof |
-| 06 | `06_async_client_smoke.ipynb` | async client parity + no-leakage audit |
-| 07 | `07_rest_api_plain_http_soil_demo.ipynb` | plain-`requests` REST walkthrough (JWT + API keys) |
-| 08 | `08_rest_sdk_ingest_aggregate_retrieve.ipynb` | REST end-to-end, SDK only |
-| 09 | `09_mqtt_ingest_simple_readback.ipynb` | MQTT end-to-end (simple) with SDK read-back |
+| 01 | `01_rest_setup_projects_collections.ipynb` | key identity check, collection create/list/get/404, cleanup |
+| 02 | `02_api_keys_data_lifecycle.ipynb` | scope boundaries, write ingest, read query, master delete, vanish proof |
+| 03 | `03_mqtt_ingestion.ipynb` | MQTT auth (`username=<project UUID>`, `password=<write key>`), QoS 1 publish, REST read-back |
+| 04 | `04_coap_ingestion.ipynb` | CoAP `POST /{org}/{project}/{collection}?key=`, size/key negatives, REST read-back |
+| 05 | `05_flink_aggregation_pipeline.ipynb` | collection-scoped Flink avg job, burst ingest, delete-404 proof |
+| 06 | `06_async_client_smoke.ipynb` | `AsyncNostradamusClient(api_key=...)` parity with the sync client |
+| 07 | `07_rest_api_plain_http_soil_demo.ipynb` | the same data plane with plain `requests`, no SDK |
+| 08 | `08_rest_sdk_ingest_aggregate_retrieve.ipynb` | SDK end-to-end: batch ingest, filters, ordering, avg/max/count/distinct, delete |
+| 09 | `09_mqtt_ingest_simple_readback.ipynb` | MQTT publish + SDK read-back and aggregation |
+| 10 | `10_key_only_quickstart.ipynb` | shortest REST quickstart: one reading, read-back, `avg` |
+| 11 | `11_key_only_rest_pipeline.ipynb` | filters, ordering, pagination, metrics, CSV export, SSE stream |
+| 12 | `12_key_only_mqtt_device.ipynb` | MQTT device flow with a wrong-topic negative |
+| 13 | `13_key_only_coap_device.ipynb` | CoAP device flow with size/key negatives |
+| 14 | `14_key_only_devices_shadow_rules.ipynb` | device registry, desired/reported/delta shadow, alert rules |
 
-These need `CENOTOO_USERNAME` + `CENOTOO_PASSWORD` (or the values from
-`.secrets/credentials.txt`) for the management cells.
+Run order: **01 -> 02 -> 03/04 -> 05 -> 06 -> 07 -> 08 -> 09 -> 10 -> 11 -> 12/13 -> 14**.
+Notebooks are independent; the order is only a learning path.
+
+Every notebook creates a uniquely named scratch collection and deletes only that
+collection. Set `CENOTOO_COLLECTION_ID` to reuse an existing collection instead;
+it is then never deleted. Each notebook requires an exact schema match, and the
+schemas differ (`01`/`02`/`07`/`08` use four fields, `03`/`04`/`09` use four,
+`05` uses two, `06` uses two, `14` uses three), so leaving it unset is simplest.
 
 ## Setup
 
@@ -101,7 +92,7 @@ cp examples/notebooks/env.example .env
 | `COAP_HOST` | `localhost` | CoAP bridge host |
 | `COAP_PORT` | `5683` | CoAP bridge port |
 
-CoAP is cluster-internal. Port-forward it before running notebook 13:
+CoAP is cluster-internal. Port-forward it before running notebooks 04 or 13:
 
 ```bash
 kubectl -n cenotoo port-forward svc/cenotoo-coap-bridge 5683:5683
@@ -149,24 +140,15 @@ variables unset.
 
 ## Troubleshooting 403: "Invalid API key"
 
-The API stores only `sha256(raw_key)` in `api_keys`. The dashboard's API Keys
-table returns and copies that stored **hash**, not the raw key, so a value copied
-from the table will always fail with `403 Invalid API key`. The raw key is
-returned only once, by the create/regenerate response.
+The API stores only `sha256(raw_key)` in `api_keys`. The dashboard table shows a
+**fingerprint**, not the raw key, so a value copied from the table will fail with
+`403 Invalid API key`. The raw key is revealed only once, in the create/regenerate
+dialog.
 
-Get a usable key by creating or regenerating one:
-
-```bash
-TOKEN=$(curl -s -X POST "$BASE/api/v1/token" \
-  -d "username=$CENOTOO_USERNAME&password=$CENOTOO_PASSWORD" | jq -r .access_token)
-
-curl -s -X POST "$BASE/api/v1/projects/$CENOTOO_PROJECT_ID/keys" \
-  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"key_type":"master"}' | jq -r .api_key
-```
-
-Put that value in `CENOTOO_MASTER_KEY`. Also confirm the key belongs to the same
-project UUID you put in `CENOTOO_PROJECT_ID`; the lookup matches both.
+Create or regenerate a master key in the dashboard, copy the raw value from the
+dialog into `CENOTOO_MASTER_KEY`, and confirm the key belongs to the project UUID
+in `CENOTOO_PROJECT_ID` (the lookup matches both). Restart the kernel after
+editing `.env`.
 
 ## Troubleshooting TLS: "unable to get local issuer certificate"
 
@@ -212,7 +194,7 @@ Cassandra has it yet.
 
 | Situation | Behaviour |
 |-----------|-----------|
-| Missing key-only variables | Print SKIP with the missing names, stop |
+| Missing project/key variables | Print SKIP with the missing names, stop |
 | Master key cannot create collections (403) | Print dashboard instructions, stop |
 | MQTT broker unreachable | Print SKIP, stop |
 | CoAP bridge unreachable | Print SKIP with the port-forward command |

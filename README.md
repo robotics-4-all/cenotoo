@@ -351,16 +351,17 @@ curl -N "$BASE/projects/$PROJECT/collections/<cid>/stream" \
 
 ## 📓 Example Notebooks
 
-`examples/notebooks/` has two runnable tracks:
+`examples/notebooks/` contains 14 runnable notebooks, all authenticated with
+`X-API-Key` only:
 
-| You have | Track |
+| Notebooks | Focus |
 |---|---|
-| project UUID + API keys (no password) | `10`-`14` key-only: REST ingest/query/stats, MQTT, CoAP, devices/shadow/rules |
-| admin username/password + keys | `01`-`09` admin/JWT: provisioning and SDK walkthroughs |
+| `01`-`09` | SDK and transport walkthroughs: setup, scopes, MQTT, CoAP, Flink, async, plain `requests`, ingest/aggregate |
+| `10`-`14` | shorter key-only track: quickstart, REST pipeline, MQTT, CoAP, devices/shadow/rules |
 
-Start with `examples/notebooks/README.md`. The key-only track never asks for a
-password; it uses `X-API-Key` only. A project-scoped key cannot create projects
-or mint keys - use the dashboard or an admin token for those two operations.
+Start with `examples/notebooks/README.md`. No notebook asks for a username or
+password. A project-scoped key cannot create projects or mint keys - use the
+dashboard for those management-plane operations.
 
 ## 🔌 Device Ingestion
 
