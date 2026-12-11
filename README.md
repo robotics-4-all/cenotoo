@@ -555,7 +555,7 @@ Notes:
 
 | Layer | Technology | Notes |
 |-------|------------|-------|
-| Message Streaming | Apache Kafka (KRaft) | No ZooKeeper; replication factor 2 |
+| Message Streaming | Apache Kafka (KRaft) | No ZooKeeper; one dual-role node, replication factor 1 |
 | Stream Processing | Apache Flink 1.18 | Exactly-once; K8s-native HA in production |
 | Time-series Storage | Apache Cassandra 4.x | Plain `StatefulSet`, `NetworkTopologyStrategy`, partition key `(day, key)` |
 | Metadata Storage | PostgreSQL 15 | Orgs, projects, users, API keys, device registry, rules |

@@ -10,17 +10,21 @@ JobManager and TaskManagers never schedule and
 | | `standard` | `small` |
 |---|---|---|
 | Node floor | 26 GB (32 GB recommended) | 13 GB |
-| Kafka controllers ×3 | 500m / 1Gi req | 250m / 512Mi req |
-| Kafka brokers ×2 | 1 / 2Gi req | 500m / 1536Mi req |
+| Kafka ×1 (controller+broker) | 1 / 2Gi req | 500m / 1Gi req |
 | Cassandra ×1 | 500m / 2Gi req, heap 1024M | 250m / 1Gi req, heap 512M |
 | Flink JobManager | 1 / 2048m | 1 / 1024m |
 | Flink TaskManagers | 2 × 2 / 4096m | 1 × 1 / 1536m |
 | Monitoring | optional (~2 GB) | not recommended |
-| Total memory requests | ~21 GiB | ~10.5 GiB |
+| Total memory requests | ~16 GiB | ~7 GiB |
 
-Two constraints the `small` profile deliberately keeps: **2 Kafka brokers**
-(replication factor is 2 — one broker cannot host those topics) and **3 KRaft
-controllers**.
+Kafka is one **dual-role node** — a single pod is both KRaft controller and
+broker — with replication factor 1, in both profiles; the profile only changes
+its memory. Three controllers plus two brokers cost ~7 GiB of requests on their
+own, which is what made a 13 GB host unusable. Broker redundancy is the price
+of fitting Cassandra, Flink and the consumers next to it. Roles are immutable
+per `KafkaNodePool`, so scaling up means a new pool with the replication
+factors raised to match — see the comment block in
+`deploy/k8s/02-kafka/kafka-cluster.yaml`.
 
 `small` costs you: one TaskManager instead of two (4 slots, no TM redundancy),
 smaller JVM heaps, and less page cache for Kafka/Cassandra.
@@ -61,10 +65,26 @@ sudo ./scripts/apply-profile.sh --profile standard   # restore
 sudo ./scripts/apply-profile.sh --profile small --dry-run
 ```
 
+### Existing 3-controller + 2-broker clusters
+
+A profile only resizes pods; it cannot change the topology. A cluster deployed
+with the old 3 controllers + 2 brokers is rebuilt with:
+
+```bash
+sudo ./scripts/rightsize-kafka.sh --check   # print current topology + plan
+sudo ./scripts/rightsize-kafka.sh           # rebuild (asks for confirmation)
+```
+
+It deletes the Kafka CR, the old node pools and their PVCs, applies the current
+manifest, then verifies Ready, `controller+broker` roles, RF 1 on a fresh topic
+and on `__consumer_offsets`, and a produce/consume round-trip. Kafka topic data
+and consumer-group offsets are lost; Cassandra, Postgres, the API and the
+bridges are untouched and consumers reconnect on their own.
+
 Pods are recreated to pick up new requests, there is no in-place resize:
 
-- **Kafka** — Strimzi rolls controllers, then brokers, one at a time
-  (`min.insync.replicas: 1`, so writes continue).
+- **Kafka** — single pod, so it restarts once. Writes resume when it is Ready
+  again (~1 min); there is no second broker to keep serving in the meantime.
 - **Cassandra** — single replica, fully restarts, ~2-3 min including the
   60 s readiness delay.
 - **Flink** — JobManager and TaskManagers are recreated by the operator.

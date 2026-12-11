@@ -87,16 +87,10 @@ else
     fail "Kafka CR '$kafka_name' not found"
 fi
 
-if kubectl get kafkanodepool "${RELEASE}-controller" -n "$NAMESPACE" &>/dev/null; then
-    pass "KafkaNodePool '${RELEASE}-controller' exists"
+if kubectl get kafkanodepool "${RELEASE}-dual-role" -n "$NAMESPACE" &>/dev/null; then
+    pass "KafkaNodePool '${RELEASE}-dual-role' exists"
 else
-    fail "KafkaNodePool '${RELEASE}-controller' not found"
-fi
-
-if kubectl get kafkanodepool "${RELEASE}-broker" -n "$NAMESPACE" &>/dev/null; then
-    pass "KafkaNodePool '${RELEASE}-broker' exists"
-else
-    fail "KafkaNodePool '${RELEASE}-broker' not found"
+    fail "KafkaNodePool '${RELEASE}-dual-role' not found"
 fi
 
 if kubectl get kafkauser "${RELEASE}-consumer" -n "$NAMESPACE" &>/dev/null; then

@@ -23,6 +23,7 @@
 #   cenotoo_profile_print           — show the active profile's requests
 #   cenotoo_profile_apply <what>    — patch kafka|cassandra|flink|all in-cluster
 #   cenotoo_profile_check_fit [ns]  — compare node allocatable vs requests
+#   cenotoo_profile_check_kafka_topology [ns] — brokers vs replication factor
 #   cenotoo_mem_mib <quantity>      — convert a K8s memory quantity to MiB
 #
 # Idempotent: re-applying the same profile is a no-op. Switching profiles
@@ -118,20 +119,18 @@ cenotoo_profile_print() {
     echo "  Resource profile: ${CENOTOO_PROFILE}"
     if [ "$CENOTOO_PROFILE" = "small" ]; then
         cat <<'EOF'
-    Kafka controllers  x3  250m / 512Mi req   (500m / 1Gi lim)
-    Kafka brokers      x2  500m / 1536Mi req  (1 / 3Gi lim)
-    Cassandra          x1  250m / 1Gi req     (1 / 2Gi lim), heap 512M
-    Flink JobManager   x1  1 / 1024m req      (+ sql-gateway 250m / 512Mi)
-    Flink TaskManager  x1  1 / 1536m req      (2 TaskManagers -> 1)
-    Fits a ~13 GB node with roughly 2.4 GiB of headroom.
+    Kafka (ctrl+broker) x1  500m / 1024Mi req  (1 / 2Gi lim)
+    Cassandra           x1  250m / 1Gi req     (1 / 2Gi lim), heap 512M
+    Flink JobManager    x1  1 / 1024m req      (+ sql-gateway 250m / 512Mi)
+    Flink TaskManager   x1  1 / 1536m req      (2 TaskManagers -> 1)
+    Fits a ~13 GB node with roughly 5 GiB of headroom.
 EOF
     else
         cat <<'EOF'
-    Kafka controllers  x3  500m / 1Gi req     (1 / 2Gi lim)
-    Kafka brokers      x2  1 / 2Gi req        (2 / 4Gi lim)
-    Cassandra          x1  500m / 2Gi req     (2 / 4Gi lim), heap 1024M
-    Flink JobManager   x1  1 / 2048m req      (+ sql-gateway 250m / 512Mi)
-    Flink TaskManager  x2  2 / 4096m req
+    Kafka (ctrl+broker) x1  1 / 2Gi req        (2 / 4Gi lim)
+    Cassandra           x1  500m / 2Gi req     (2 / 4Gi lim), heap 1024M
+    Flink JobManager    x1  1 / 2048m req      (+ sql-gateway 250m / 512Mi)
+    Flink TaskManager   x2  2 / 4096m req
     Manifest defaults. Needs a ~26 GB node (32 GB recommended).
 EOF
     fi
@@ -190,18 +189,18 @@ cenotoo_profile_render_flink() {
     return 0
 }
 
+# One dual-role pool (controller + broker) holds every topic; see
+# deploy/k8s/02-kafka/kafka-cluster.yaml. Strimzi node pool roles are immutable,
+# so this name has to match the manifest exactly — tests/test_manifests.py
+# asserts it instead of letting the profile silently become a no-op.
 cenotoo_profile_apply_kafka() {
     local ns="${1:-${CENOTOO_NAMESPACE:-cenotoo}}"
     info "Applying Kafka resources for profile '$CENOTOO_PROFILE' ..."
     if [ "$CENOTOO_PROFILE" = "small" ]; then
-        _cenotoo_profile_patch_cr "$ns" kafkanodepool cenotoo-controller \
-            '{"spec":{"resources":{"requests":{"cpu":"250m","memory":"512Mi"},"limits":{"cpu":"500m","memory":"1Gi"}}}}'
-        _cenotoo_profile_patch_cr "$ns" kafkanodepool cenotoo-broker \
-            '{"spec":{"resources":{"requests":{"cpu":"500m","memory":"1536Mi"},"limits":{"cpu":"1","memory":"3Gi"}}}}'
-    else
-        _cenotoo_profile_patch_cr "$ns" kafkanodepool cenotoo-controller \
+        _cenotoo_profile_patch_cr "$ns" kafkanodepool cenotoo-dual-role \
             '{"spec":{"resources":{"requests":{"cpu":"500m","memory":"1Gi"},"limits":{"cpu":"1","memory":"2Gi"}}}}'
-        _cenotoo_profile_patch_cr "$ns" kafkanodepool cenotoo-broker \
+    else
+        _cenotoo_profile_patch_cr "$ns" kafkanodepool cenotoo-dual-role \
             '{"spec":{"resources":{"requests":{"cpu":"1","memory":"2Gi"},"limits":{"cpu":"2","memory":"4Gi"}}}}'
     fi
 }
@@ -247,10 +246,10 @@ cenotoo_profile_apply() {
     local what="${1:-all}"
     local ns="${2:-${CENOTOO_NAMESPACE:-cenotoo}}"
     cenotoo_profile_load
-    if [ "$CENOTOO_PROFILE" = "standard" ]; then
-        info "Profile is 'standard' — manifests already match, nothing to patch"
-        return 0
-    fi
+    # No early return for 'standard': the live resources may still carry 'small'
+    # values from a previous run, and restoring them is what
+    # `apply-profile.sh --profile standard` promises. Patching identical values
+    # is a no-op, so a fresh install does not roll anything.
     case "$what" in
         kafka)     cenotoo_profile_apply_kafka "$ns" ;;
         cassandra) cenotoo_profile_apply_cassandra "$ns" ;;
@@ -276,14 +275,44 @@ cenotoo_profile_requests_mib() {
     echo "$total"
 }
 
+# Broker count vs replication factor. RF above the broker count makes topic
+# creation fail (INVALID_REPLICATION_FACTOR) and leaves existing topics
+# under-replicated — the failure mode of a cluster shrunk without touching its
+# replication factors.
+cenotoo_profile_check_kafka_topology() {
+    local ns="${1:-${CENOTOO_NAMESPACE:-cenotoo}}"
+    local brokers=0 replicas roles rf rows
+    rows="$(kubectl get kafkanodepool -n "$ns" \
+        -o jsonpath='{range .items[*]}{.spec.replicas}{" "}{.spec.roles}{"\n"}{end}' 2>/dev/null || true)"
+    [ -z "$rows" ] && return 0
+    while read -r replicas roles; do
+        [ -z "${roles:-}" ] && continue
+        case "$roles" in *broker*) brokers=$(( brokers + replicas )) ;; esac
+    done <<< "$rows"
+    rf="$(kubectl get kafka -n "$ns" \
+        -o jsonpath='{.items[0].spec.kafka.config.default\.replication\.factor}' 2>/dev/null || true)"
+    [ -z "$rf" ] && return 0
+    if [ "$brokers" -lt "$rf" ]; then
+        warn "  Kafka topology: ${brokers} broker(s) but default.replication.factor=${rf}."
+        warn "  Topics cannot be created. Scale the dual-role pool to ${rf} replicas,"
+        warn "  or set the replication factors to ${brokers}, before relying on this host."
+        return 1
+    fi
+    ok "  Kafka topology: ${brokers} broker(s), default.replication.factor ${rf}"
+    return 0
+}
+
 # Compare node allocatable memory against requests + Flink's not-yet-created
-# pods. Catches the "everything runs except Flink" state before a 300s wait.
+# pods, and check that Kafka can still satisfy its replication factors. Catches
+# the "everything runs except Flink" state before a 300s wait.
 cenotoo_profile_check_fit() {
     local ns="${1:-${CENOTOO_NAMESPACE:-cenotoo}}"
-    local alloc_q alloc used planned=0 reserve=512
+    local alloc_q alloc used planned=0 reserve=512 fit_rc=0
+
+    cenotoo_profile_check_kafka_topology "$ns" || fit_rc=1
 
     alloc_q="$(kubectl get node -o jsonpath='{.items[0].status.allocatable.memory}' 2>/dev/null || true)"
-    [ -z "$alloc_q" ] && { warn "Could not read node allocatable memory — skipping fit check"; return 0; }
+    [ -z "$alloc_q" ] && { warn "Could not read node allocatable memory — skipping fit check"; return "$fit_rc"; }
     alloc="$(cenotoo_mem_mib "$alloc_q")"
     used="$(cenotoo_profile_requests_mib "$ns")"
 
@@ -303,6 +332,8 @@ cenotoo_profile_check_fit() {
         warn "  Resize the node, or use the small profile: scripts/apply-profile.sh --profile small"
         return 1
     fi
-    ok "  Profile '$CENOTOO_PROFILE' fits: ~${need} MiB of ${alloc} MiB (${reserve} MiB reserve)"
-    return 0
+    if [ "$fit_rc" -eq 0 ]; then
+        ok "  Profile '$CENOTOO_PROFILE' fits: ~${need} MiB of ${alloc} MiB (${reserve} MiB reserve)"
+    fi
+    return "$fit_rc"
 }

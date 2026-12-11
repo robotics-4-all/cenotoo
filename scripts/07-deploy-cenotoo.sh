@@ -190,6 +190,16 @@ for example_file in "$MANIFEST_DIR"/01-secrets/*.yaml.example; do
 done
 kubectl apply -f "$MANIFEST_DIR/01-secrets/" -n "$NAMESPACE"
 
+# kubectl never prunes objects dropped from a manifest: a cluster built with the
+# old 3-controller + 2-broker pools keeps them, so applying 02-kafka/ on top
+# would add a third pool (and its memory) instead of replacing anything.
+legacy_pools="$(kubectl get kafkanodepool -n "$NAMESPACE" \
+    -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null \
+    | grep -E '^cenotoo-(controller|broker)$' || true)"
+if [ -n "$legacy_pools" ]; then
+    fail "Legacy Kafka node pools found ($(echo $legacy_pools)) — run: sudo ./scripts/rightsize-kafka.sh"
+fi
+
 info "Applying Kafka (Strimzi) ..."
 kubectl apply -f "$MANIFEST_DIR/02-kafka/" -n "$NAMESPACE"
 cenotoo_profile_apply kafka "$NAMESPACE"

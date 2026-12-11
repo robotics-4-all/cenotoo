@@ -14,6 +14,7 @@ dev = [
     "mypy",
     "pytest",
     "pytest-mock",
+    "pyyaml",
 ]
 
 [tool.ruff]
