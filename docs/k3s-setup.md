@@ -1,6 +1,6 @@
 # Cenotoo: k3s Deployment Guide
 
-Cenotoo is a distributed data streaming platform (Kafka + Cassandra + Flink) with Python consumers that bridge Kafka to Cassandra. This guide deploys it on a single-node k3s cluster using raw K8s manifests. Final result: 10 pods in the `cenotoo` namespace.
+Cenotoo is a distributed data streaming platform (Kafka + Cassandra + Flink) with Python consumers that bridge Kafka to Cassandra. This guide deploys it on a single-node k3s cluster using raw K8s manifests. Final result: 6 pods in the `cenotoo` namespace.
 
 ```
 ┌─────────────────────────────────────────────────────┐
@@ -9,8 +9,8 @@ Cenotoo is a distributed data streaming platform (Kafka + Cassandra + Flink) wit
 │  ┌──────────┐    ┌───────────┐    ┌──────────────┐ │
 │  │  Kafka    │───>│ cassandra │───>│  Cassandra   │ │
 │  │ (Strimzi) │    │  -writer  │    │ (StatefulSet)│ │
-│  │ 2 brokers │    └───────────┘    └──────────────┘ │
-│  │ 3 ctrl    │                                      │
+│  │ 1 node    │    └───────────┘    └──────────────┘ │
+│  │ ctrl+brkr │                                      │
 │  │ 1 entity  │    ┌───────────┐    ┌──────────────┐ │
 │  │   op      │───>│   live    │    │    Flink     │ │
 │  └──────────┘    │ -consumer │    │  (Operator)  │ │
@@ -144,7 +144,7 @@ Applies all K8s manifests in dependency order via `kubectl apply`:
 |-------|----------|-----------------|
 | 1 | `00-namespace.yaml` | `cenotoo` namespace |
 | 2 | `01-secrets/` | Kafka credentials + Cassandra superuser secret |
-| 3 | `02-kafka/` | Strimzi Kafka CR (KRaft, 2 brokers, 3 controllers, SCRAM-SHA-512) + KafkaUser with ACLs |
+| 3 | `02-kafka/` | Strimzi Kafka CR (KRaft, 1 dual-role controller+broker, SCRAM-SHA-512) + KafkaUser with ACLs |
 | 4 | `03-cassandra/` | Headless service + StatefulSet (1024M heap, PasswordAuthenticator via init container) |
 | 5 | `04-flink/` | ServiceAccount, Role, RoleBinding, PVC, FlinkDeployment CR |
 | 6 | `05-consumers/` | cassandra-writer + live-consumer Deployments |
@@ -162,8 +162,7 @@ Expected pods:
 
 | Pod | Count | Managed By |
 |-----|-------|------------|
-| `cenotoo-kafka-cenotoo-broker-{0,1}` | 2 | Strimzi |
-| `cenotoo-kafka-cenotoo-controller-{2,3,4}` | 3 | Strimzi |
+| `cenotoo-kafka-cenotoo-dual-role-0` | 1 (controller+broker) | Strimzi |
 | `cenotoo-kafka-entity-operator-*` | 1 (2/2 containers) | Strimzi |
 | `cenotoo-cassandra-0` | 1 | StatefulSet |
 | `cenotoo-flink-*` | 1 | Flink Operator |
@@ -262,8 +261,7 @@ Change the Cassandra superuser password after first boot. Kafka credentials are 
 
 | Component | Memory | CPU |
 |-----------|--------|-----|
-| Kafka brokers (x2) | 2-4Gi each | 1-2 cores each |
-| Kafka controllers (x3) | 1-2Gi each | 0.5-1 core each |
+| Kafka (x1, controller+broker) | 2-4Gi | 1-2 cores |
 | Cassandra | 2-4Gi (1024M JVM heap) | 0.5-2 cores |
 | Flink | Per FlinkDeployment config | Per FlinkDeployment config |
 | Each consumer | 128-512Mi | 0.1-0.5 cores |

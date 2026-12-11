@@ -1,46 +1,42 @@
+# -----------------------------------------------------------------------------
+# Single-node Kafka: one pod is both KRaft controller and broker.
+#
+# A 3-controller + 2-broker cluster asks for ~7Gi of memory requests by itself,
+# which leaves nothing for Cassandra, Flink and the consumers on a 13GB host.
+# The default topology is therefore one dual-role node with replication
+# factor 1: no broker redundancy, but the whole stack schedules.
+#
+# Scaling up for redundancy (multi-node cluster or a 32GB+ host):
+#   * roles are immutable per KafkaNodePool — a new pool means a new cluster
+#   * raise the broker count and the replication factors together, RF must
+#     never exceed the number of brokers:
+#       spec.replicas: 3
+#       default.replication.factor: 3
+#       offsets.topic.replication.factor: 3
+#       transaction.state.log.replication.factor: 3
+#       transaction.state.log.min.isr: 2
+#       min.insync.replicas: 2
+#   * an existing 3+2 cluster is rebuilt with scripts/rightsize-kafka.sh
+# -----------------------------------------------------------------------------
 apiVersion: kafka.strimzi.io/v1
 kind: KafkaNodePool
 metadata:
-  name: cenotoo-controller
+  name: cenotoo-dual-role
   labels:
     strimzi.io/cluster: cenotoo-kafka
     app.kubernetes.io/part-of: cenotoo
 spec:
-  replicas: 3
+  replicas: 1
   roles:
     - controller
-  storage:
-    type: jbod
-    volumes:
-      - id: 0
-        type: persistent-claim
-        size: 10Gi
-        class: local-path
-        deleteClaim: false
-  resources:
-    requests:
-      memory: "1Gi"
-      cpu: "500m"
-    limits:
-      memory: "2Gi"
-      cpu: "1"
----
-apiVersion: kafka.strimzi.io/v1
-kind: KafkaNodePool
-metadata:
-  name: cenotoo-broker
-  labels:
-    strimzi.io/cluster: cenotoo-kafka
-    app.kubernetes.io/part-of: cenotoo
-spec:
-  replicas: 2
-  roles:
     - broker
   storage:
     type: jbod
     volumes:
       - id: 0
         type: persistent-claim
+        # With replication factor 1 this volume is the only copy of every
+        # topic. Raise it if retention holds more than 10Gi of messages.
         size: 10Gi
         class: local-path
         deleteClaim: false
@@ -77,10 +73,12 @@ spec:
         authentication:
           type: scram-sha-512
     config:
-      offsets.topic.replication.factor: 2
-      transaction.state.log.replication.factor: 2
+      # Must match the single-broker topology above. RF > broker count makes
+      # topic creation fail and leaves replicated topics under-replicated.
+      offsets.topic.replication.factor: 1
+      transaction.state.log.replication.factor: 1
       transaction.state.log.min.isr: 1
-      default.replication.factor: 2
+      default.replication.factor: 1
       min.insync.replicas: 1
       log.retention.hours: 168
       log.retention.bytes: -1
