@@ -49,3 +49,6 @@ recovery/
 # TLS-exposure domain config (gitignored) + rendered manifests
 deploy/k8s/cenotoo.env
 .rendered/
+
+# Jupyter checkpoint files
+.ipynb_checkpoints/
