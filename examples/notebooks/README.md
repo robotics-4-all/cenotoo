@@ -48,6 +48,24 @@ plain-`requests` example (no SDK); notebook 08 is the same REST surface using
 **only** `nostradamus-ioto-sdk`; notebook 09 keeps MQTT to publish + SDK read-back.
 Both 03 and 09 default to `mqtts://mqtt.cenotoo.local:8883` with TLS verification.
 
+## Running on Google Colab
+
+Notebooks 01-09 read each setting from env vars / `.env`, then Colab Secrets
+(optional; key icon in the sidebar, enable "Notebook access"). Anything still
+unset on Colab is **prompted interactively** (passwords and keys are hidden;
+Enter accepts the default shown in brackets). Notebook 10 reads Secrets only.
+Colab runs in Google's cloud, so:
+
+- `CENOTOO_BASE_URL` must be a **publicly reachable** `https://` API, not `*.cenotoo.local` or localhost.
+- Self-signed CA: upload the `.crt` to the Colab filesystem and set `CENOTOO_CA_BUNDLE` to its path (the 01-09 notebooks honour `SSL_CERT_FILE` / `REQUESTS_CA_BUNDLE`).
+- MQTT/CoAP notebooks (03, 04, 09) additionally need the broker/CoAP host public and its port open to the internet.
+
+### Colab runtime driven from VS Code
+
+A `.env` on your laptop is not visible to the Colab kernel, so nothing is loaded
+from it there. Values the kernel cannot see (env vars, Colab Secrets) are
+prompted when the notebook runs: type them in; keys and passwords are hidden.
+
 ## Skip behavior (never fail on env gaps)
 
 | Situation | Behavior |
