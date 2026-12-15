@@ -4,6 +4,7 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+docs/
 .eggs/
 *.egg
 
@@ -49,3 +50,6 @@ recovery/
 # TLS-exposure domain config (gitignored) + rendered manifests
 deploy/k8s/cenotoo.env
 .rendered/
+
+# graphify knowledge graph output
+graphify-out/

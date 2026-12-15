@@ -31,10 +31,10 @@ CASSANDRA_USERNAME = os.getenv("CASSANDRA_USERNAME", "")
 CASSANDRA_PASSWORD = os.getenv("CASSANDRA_PASSWORD", "")
 
 # Regex pattern to subscribe to all org.project.collection topics
-TOPIC_PATTERN = "^[a-zA-Z_][a-zA-Z0-9_]*\\.[a-zA-Z_][a-zA-Z0-9_]*\\.[a-zA-Z_][a-zA-Z0-9_]*$"
+TOPIC_PATTERN = "^[a-zA-Z0-9_]+\\.[a-zA-Z0-9_]+\\.[a-zA-Z0-9_]+$"
 
-# Valid CQL identifier pattern (alphanumeric + underscore only)
-_VALID_IDENTIFIER = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_]*$")
+# Valid keyspace and table names: what the API accepts, including a leading digit
+_VALID_IDENTIFIER = re.compile(r"^[a-zA-Z0-9_]+$")
 
 _shutdown = False
 
@@ -82,6 +82,11 @@ def _validate_identifier(name):
     return name
 
 
+def _quote(name):
+    """Quote a CQL name. Cassandra lower-cases unquoted names, but the API creates quoted ones."""
+    return '"' + name.replace('"', '""') + '"'
+
+
 # Envelope metadata added by the MQTT/CoAP bridges; never a table column.
 # A scalar "payload" is left in place: the column filter drops it unless the
 # table really has a payload column.
@@ -107,11 +112,11 @@ def _timestamp_to_day(value):
 def _normalize_message(message_data, kafka_key=None):
     """Shape bridge envelopes like the REST /send_data documents the API produces.
 
-    The payload is flattened, bridge metadata is dropped, and the primary key
+    The payload and nested fields are flattened, bridge metadata is dropped, and the primary key
     columns (key, timestamp, day, id) are guaranteed to exist. Without them an
     INSERT into an API-created collection table is rejected as a schema mismatch.
     """
-    document = dict(_flatten_message(message_data))
+    document = _flatten_nested(_flatten_message(message_data))
 
     if kafka_key is not None:
         document["key"] = kafka_key
@@ -144,6 +149,17 @@ def _flatten_message(message_data):
 
     flattened = {name: value for name, value in message_data.items() if name != "payload"}
     flattened.update(payload)
+    return flattened
+
+
+def _flatten_nested(data, prefix=""):
+    """Name nested fields like the API names their columns: {"a": {"b": 1}} -> {"a$b": 1}."""
+    flattened = {}
+    for name, value in data.items():
+        if isinstance(value, dict):
+            flattened.update(_flatten_nested(value, f"{prefix}{name}$"))
+        else:
+            flattened[prefix + name] = value
     return flattened
 
 
@@ -302,31 +318,14 @@ def consume_and_store():
                     consumer.commit(message=msg, asynchronous=False)
                     continue
 
-            columns = []
-            invalid_column = None
-            for col_name in message_data:
-                try:
-                    _validate_identifier(col_name)
-                except ValueError as exc:
-                    invalid_column = exc
-                    break
-                columns.append(col_name)
-            if invalid_column is not None:
-                logger.warning(
-                    "Skipping message — invalid column for %s.%s: %s",
-                    keyspace_name,
-                    table_name,
-                    invalid_column,
-                )
-                consumer.commit(message=msg, asynchronous=False)
-                continue
-
+            columns = list(message_data)
             col_key = (keyspace_name, table_name, frozenset(columns))
             if col_key not in prepared_cache:
-                col_str = ", ".join(columns)
+                col_str = ", ".join(_quote(col) for col in columns)
                 placeholders = ", ".join(["?"] * len(columns))
                 query = (
-                    f"INSERT INTO {keyspace_name}.{table_name} ({col_str}) VALUES ({placeholders})"
+                    f"INSERT INTO {_quote(keyspace_name)}.{_quote(table_name)} "
+                    f"({col_str}) VALUES ({placeholders})"
                 )
                 try:
                     prepared_cache[col_key] = session.prepare(query)

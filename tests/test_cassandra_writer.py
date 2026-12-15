@@ -51,9 +51,18 @@ class TestValidateIdentifier:
         with pytest.raises(ValueError, match="Invalid CQL identifier"):
             _validate_identifier("")
 
-    def test_rejects_starts_with_number(self):
-        with pytest.raises(ValueError, match="Invalid CQL identifier"):
-            _validate_identifier("1column")
+    def test_valid_leading_digit(self):
+        assert _validate_identifier("1column") == "1column"
+
+
+class TestTopicPattern:
+    def test_matches_every_name_the_api_accepts(self):
+        for topic in ("org1.proj1.coll1", "Org.itc.ARSO_Sensors_v9", "org.test_special.3rwq21"):
+            assert re.match(_mod.TOPIC_PATTERN, topic)
+
+    def test_ignores_other_topics(self):
+        for topic in ("__consumer_offsets", "org.project", "org.project.coll.extra"):
+            assert not re.match(_mod.TOPIC_PATTERN, topic)
 
 
 class TestConnectCassandra:
@@ -222,7 +231,7 @@ def _column_rows(*names):
 def _parsed_columns(query):
     """Return the column names of an INSERT statement, in order."""
     inner = query.split("(", 1)[1].split(")", 1)[0]
-    return [col.strip() for col in inner.split(",")]
+    return re.findall(r'"([^"]+)"', inner)
 
 
 def _schema_aware_execute(table_columns, insert_calls):
@@ -575,6 +584,76 @@ class TestRestPathRegression:
         assert len(insert_calls) == 1
         values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
         assert values == {"key": "rest-key", **value}
+
+
+class TestQuotedNames:
+    def _insert(self, mock_consumer_cls, mock_connect, topic, columns, value):
+        """Run one message through the writer; return (query, inserted values, consumer)."""
+        session = MagicMock()
+        prepared = MagicMock()
+        prepared.column_metadata = []
+        session.prepare.return_value = prepared
+        insert_calls = []
+        session.execute.side_effect = _schema_aware_execute(columns, insert_calls)
+        mock_connect.return_value = (MagicMock(), session)
+
+        msg = _make_message(topic, json.dumps(value).encode("utf-8"), key=b"k")
+        consumer_instance = _run_consumer(mock_consumer_cls, [msg])
+
+        query = session.prepare.call_args[0][0]
+        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
+        return query, values, consumer_instance
+
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_capital_letters_are_kept(self, mock_consumer_cls, mock_connect):
+        query, values, consumer_instance = self._insert(
+            mock_consumer_cls,
+            mock_connect,
+            "Hivelab.itc.ARSO_Sensors_v9",
+            ["key", "Temp"],
+            {"Temp": 1.5},
+        )
+
+        assert query.startswith('INSERT INTO "Hivelab"."itc_ARSO_Sensors_v9" (')
+        assert values == {"key": "k", "Temp": 1.5}
+        consumer_instance.commit.assert_called_once()
+
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_nested_fields_go_to_their_flattened_columns(self, mock_consumer_cls, mock_connect):
+        _, values, _ = self._insert(
+            mock_consumer_cls,
+            mock_connect,
+            "org1.proj1.coll1",
+            ["key", "readings$air$temp", "device-info$id", "tags"],
+            {
+                "readings": {"air": {"temp": 21.0}},
+                "device-info": {"id": "d1"},
+                "tags": ["a", "b"],
+            },
+        )
+
+        assert values == {
+            "key": "k",
+            "readings$air$temp": 21.0,
+            "device-info$id": "d1",
+            "tags": ["a", "b"],
+        }
+
+    @patch("cassandra_writer._table_columns", return_value=None)
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_quotes_in_column_names_are_escaped(
+        self, mock_consumer_cls, mock_connect, _mock_table_columns
+    ):
+        session = MagicMock()
+        session.prepare.return_value.column_metadata = []
+        mock_connect.return_value = (MagicMock(), session)
+        msg = _make_message("org1.proj1.coll1", b'{"a\\") VALUES (1); --": 1}')
+        _run_consumer(mock_consumer_cls, [msg])
+
+        assert '"a"") VALUES (1); --"' in session.prepare.call_args[0][0]
 
 
 class TestEnvelopeEdgeGuards:
