@@ -48,6 +48,12 @@ CREATE TABLE IF NOT EXISTS users (
     creation_date TIMESTAMPTZ DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS user_projects (
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    project_id UUID NOT NULL REFERENCES project(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, project_id)
+);
+
 CREATE TABLE IF NOT EXISTS revoked_tokens (
     jti TEXT PRIMARY KEY,
     revoked_at TIMESTAMPTZ DEFAULT NOW(),

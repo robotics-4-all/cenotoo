@@ -22,7 +22,6 @@ POSTGRES_PORT = int(os.getenv("POSTGRES_PORT", "5432"))
 POSTGRES_DB = os.getenv("POSTGRES_DB", "cenotoo")
 POSTGRES_USER = os.getenv("POSTGRES_USER", "cenotoo")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "cenotoo")
-ORGANIZATION_ID = os.getenv("ORGANIZATION_ID", "")
 MQTT_BRIDGE_USERNAME = os.getenv("MQTT_BRIDGE_USERNAME", "cenotoo-bridge")
 MQTT_BRIDGE_PASSWORD = os.getenv("MQTT_BRIDGE_PASSWORD", "")
 
@@ -59,30 +58,22 @@ def _lookup_key(hashed, project_id):
         return None
 
 
-def _lookup_org(org_id):
+def _topic_belongs_to_project(project_id, org_name, project_name, collection_name):
+    """Check that the three topic segments name a collection of this project."""
     try:
-        with _conn.cursor(cursor_factory=psycopg2.extras.NamedTupleCursor) as cur:
+        with _conn.cursor() as cur:
             cur.execute(
-                "SELECT organization_name FROM organization WHERE id=%s",
-                (org_id,),
+                "SELECT 1 FROM project p "
+                "JOIN organization o ON o.id = p.organization_id "
+                "JOIN collection c ON c.project_id = p.id "
+                "WHERE p.id=%s AND o.organization_name=%s AND p.project_name=%s "
+                "AND c.collection_name=%s",
+                (project_id, org_name, project_name, collection_name),
             )
-            return cur.fetchone()
+            return cur.fetchone() is not None
     except Exception as e:
-        logger.error("PostgreSQL error (org lookup): %s", e)
-        return None
-
-
-def _lookup_project(project_id, org_id):
-    try:
-        with _conn.cursor(cursor_factory=psycopg2.extras.NamedTupleCursor) as cur:
-            cur.execute(
-                "SELECT project_name FROM project WHERE id=%s AND organization_id=%s LIMIT 1",
-                (project_id, org_id),
-            )
-            return cur.fetchone()
-    except Exception as e:
-        logger.error("PostgreSQL error (project lookup): %s", e)
-        return None
+        logger.error("PostgreSQL error (topic lookup): %s", e)
+        return False
 
 
 @app.get("/health")
@@ -137,28 +128,14 @@ def auth_acl():
         logger.debug("MQTT ACL denied: invalid topic format: %s", topic)
         return {}, 403
 
-    org_segment, project_segment, _ = parts
-
-    try:
-        org_id = uuid.UUID(ORGANIZATION_ID)
-    except ValueError:
-        logger.error("MQTT ACL: ORGANIZATION_ID is not a valid UUID: %s", ORGANIZATION_ID)
-        return {}, 403
-
-    org = _lookup_org(org_id)
-    if org is None or org.organization_name != org_segment:
-        logger.debug("MQTT ACL denied: org segment '%s' does not match", org_segment)
-        return {}, 403
-
     try:
         project_id = uuid.UUID(username)
     except ValueError:
         logger.debug("MQTT ACL denied: username is not a UUID: %s", username)
         return {}, 403
 
-    project = _lookup_project(project_id, org_id)
-    if project is None or project.project_name != project_segment:
-        logger.debug("MQTT ACL denied: project segment '%s' does not match", project_segment)
+    if not _topic_belongs_to_project(project_id, *parts):
+        logger.info("MQTT ACL denied: project %s has no collection for topic %s", username, topic)
         return {}, 403
 
     logger.info("MQTT ACL allowed: %s → %s", username, topic)

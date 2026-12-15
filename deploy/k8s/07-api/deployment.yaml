@@ -74,8 +74,6 @@ spec:
                 secretKeyRef:
                   name: cenotoo-api-secrets
                   key: api-key-secret
-            - name: ORGANIZATION_ID
-              value: "00000000-0000-0000-0000-000000000001"
             - name: CORS_ORIGINS
               value: "*"
             - name: FLINK_SQL_GATEWAY_URL

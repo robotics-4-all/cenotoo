@@ -46,8 +46,6 @@ spec:
                 secretKeyRef:
                   name: cenotoo-postgres-credentials
                   key: password
-            - name: ORGANIZATION_ID
-              value: "00000000-0000-0000-0000-000000000001"
             - name: MQTT_BRIDGE_USERNAME
               valueFrom:
                 secretKeyRef:
