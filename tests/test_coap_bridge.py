@@ -1,9 +1,8 @@
 import importlib.util
-import json
 import os
 import sys
 import time
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 _BRIDGE_PATH = os.path.join(os.path.dirname(__file__), "..", "coap-bridge", "coap_bridge.py")
 _spec = importlib.util.spec_from_file_location("coap_bridge", _BRIDGE_PATH)
@@ -162,110 +161,41 @@ class TestAuthenticate:
     def teardown_method(self):
         _mod._pg_conn = None
 
-    def _make_key_row(self, project_id, key_type="write"):
+    def _key_row(self, project_id, key_type="write"):
         row = MagicMock()
         row.project_id = project_id
         row.key_type = key_type
-        return row
-
-    def _make_org_row(self, name):
-        row = MagicMock()
-        row.organization_name = name
-        return row
-
-    def _make_project_row_with_org(self, name, org_id):
-        row = MagicMock()
-        row.project_name = name
-        row.organization_id = org_id
         return row
 
     def test_valid_write_key_returns_project_id(self):
         import uuid
 
         project_id = uuid.uuid4()
-        org_id = uuid.uuid4()
-        _mod._pg_conn = _make_pg_conn_coap(
-            [
-                self._make_key_row(project_id, "write"),
-                self._make_project_row_with_org("myproject", org_id),
-                self._make_org_row("myorg"),
-            ]
-        )
-
-        result = _authenticate("rawkey", "myorg", "myproject")
-        assert result == str(project_id)
+        _mod._pg_conn = _make_pg_conn_coap([self._key_row(project_id, "write")])
+        assert _authenticate("rawkey", "myorg", "myproject", "coll") == str(project_id)
 
     def test_valid_master_key_returns_project_id(self):
         import uuid
 
         project_id = uuid.uuid4()
-        org_id = uuid.uuid4()
-        _mod._pg_conn = _make_pg_conn_coap(
-            [
-                self._make_key_row(project_id, "master"),
-                self._make_project_row_with_org("myproject", org_id),
-                self._make_org_row("myorg"),
-            ]
-        )
-
-        result = _authenticate("rawkey", "myorg", "myproject")
-        assert result == str(project_id)
+        _mod._pg_conn = _make_pg_conn_coap([self._key_row(project_id, "master")])
+        assert _authenticate("rawkey", "myorg", "myproject", "coll") == str(project_id)
 
     def test_read_key_is_rejected(self):
         import uuid
 
-        _mod._pg_conn = _make_pg_conn_coap([self._make_key_row(uuid.uuid4(), "read")])
+        _mod._pg_conn = _make_pg_conn_coap([self._key_row(uuid.uuid4(), "read")])
+        assert _authenticate("rawkey", "myorg", "myproject", "coll") is None
 
-        result = _authenticate("rawkey", "myorg", "myproject")
-        assert result is None
-
-    def test_key_not_found_returns_none(self):
-        _mod._pg_conn = _make_pg_conn_coap([None])
-
-        result = _authenticate("rawkey", "myorg", "myproject")
-        assert result is None
-
-    def test_project_not_found_returns_none(self):
-        import uuid
-
-        _mod._pg_conn = _make_pg_conn_coap(
-            [
-                self._make_key_row(uuid.uuid4(), "write"),
-                None,
-            ]
-        )
-
-        result = _authenticate("rawkey", "myorg", "myproject")
-        assert result is None
-
-    def test_org_name_mismatch_returns_none(self):
-        import uuid
-
-        org_id = uuid.uuid4()
-        _mod._pg_conn = _make_pg_conn_coap(
-            [
-                self._make_key_row(uuid.uuid4(), "write"),
-                self._make_project_row_with_org("myproject", org_id),
-                self._make_org_row("otherorg"),
-            ]
-        )
-
-        result = _authenticate("rawkey", "myorg", "myproject")
-        assert result is None
-
-    def test_project_name_mismatch_returns_none(self):
-        import uuid
-
-        org_id = uuid.uuid4()
-        _mod._pg_conn = _make_pg_conn_coap(
-            [
-                self._make_key_row(uuid.uuid4(), "write"),
-                self._make_project_row_with_org("otherproject", org_id),
-            ]
-        )
-
-        result = _authenticate("rawkey", "myorg", "myproject")
-        assert result is None
+    def test_unknown_collection_or_key_returns_none(self):
+        # The JOIN query matches nothing when the collection (or key/org/project) is unknown
+        conn = _make_pg_conn_coap([None])
+        _mod._pg_conn = conn
+        assert _authenticate("rawkey", "myorg", "myproject", "nope") is None
+        cursor = conn.cursor.return_value
+        sql, params = cursor.execute.call_args[0]
+        assert "collection_name=%s" in sql
+        assert params[-1] == "nope"
 
     def test_db_error_returns_none(self):
         mock_cursor = MagicMock()
@@ -275,9 +205,72 @@ class TestAuthenticate:
         mock_conn = MagicMock()
         mock_conn.cursor.return_value = mock_cursor
         _mod._pg_conn = mock_conn
+        assert _authenticate("rawkey", "myorg", "myproject", "coll") is None
 
-        result = _authenticate("rawkey", "myorg", "myproject")
-        assert result is None
+    def test_dead_connection_reconnects_and_retries(self):
+        import uuid
+
+        import psycopg2
+
+        project_id = uuid.uuid4()
+        dead = MagicMock()
+        dead.cursor.side_effect = psycopg2.OperationalError("server closed")
+        fresh = _make_pg_conn_coap([self._key_row(project_id)])
+        _mod._pg_conn = dead
+
+        def fake_connect():
+            _mod._pg_conn = fresh
+
+        with patch.object(_mod, "_connect_postgres", fake_connect):
+            assert _authenticate("rawkey", "o", "p", "c") == str(project_id)
+
+
+class TestHealth:
+    def test_503_when_db_down(self):
+        _mod._pg_conn = _make_pg_conn_coap([None])
+        _mod._pg_conn.cursor.return_value.execute.side_effect = Exception("down")
+        with _mod._health_app.test_client() as c:
+            assert c.get("/health").status_code == 503
+        _mod._pg_conn = None
+
+    def test_200_when_db_up(self):
+        _mod._pg_conn = _make_pg_conn_coap([(1,)])
+        with _mod._health_app.test_client() as c:
+            assert c.get("/health").status_code == 200
+        _mod._pg_conn = None
+
+
+class TestRunProducer:
+    def setup_method(self):
+        _mod._shutdown = False
+
+    def teardown_method(self):
+        _mod._shutdown = False
+
+    def test_buffer_error_retries_instead_of_dropping(self):
+        producer = MagicMock()
+        producer.produce.side_effect = [BufferError("full"), None]
+        _mod._message_queue.put(("t", b"v"))
+        _mod._shutdown = True
+        _mod._run_producer(producer)
+        assert producer.produce.call_count == 2
+        producer.poll.assert_any_call(1)
+
+    def test_delivery_callback_logs_error(self, caplog):
+        msg = MagicMock()
+        msg.topic.return_value = "t"
+        with caplog.at_level("ERROR"):
+            _mod._on_delivery("boom", msg)
+        assert "delivery failed" in caplog.text
+
+    def test_unexpected_exception_does_not_kill_thread(self):
+        producer = MagicMock()
+        producer.produce.side_effect = [RuntimeError("x"), None]
+        _mod._message_queue.put(("t", b"1"))
+        _mod._message_queue.put(("t", b"2"))
+        _mod._shutdown = True
+        _mod._run_producer(producer)
+        assert producer.produce.call_count == 2
 
 
 class TestBuildProducer:

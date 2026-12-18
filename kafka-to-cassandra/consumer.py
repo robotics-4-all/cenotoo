@@ -362,7 +362,19 @@ def consume_and_store():
                 )
                 consumer.commit(message=msg, asynchronous=False)
                 continue
-            except (InvalidRequest, NoHostAvailable):
+            except InvalidRequest as exc:
+                # Bad row (e.g. null key): committing avoids a crash loop on this message
+                prepared_cache.pop(col_key, None)
+                _table_columns_cache.pop((keyspace_name, table_name), None)
+                logger.warning(
+                    "Skipping message — invalid request for %s.%s: %s",
+                    keyspace_name,
+                    table_name,
+                    exc,
+                )
+                consumer.commit(message=msg, asynchronous=False)
+                continue
+            except NoHostAvailable:
                 prepared_cache.pop(col_key, None)
                 _table_columns_cache.pop((keyspace_name, table_name), None)
                 # Raises if Cassandra is down, so the message stays uncommitted

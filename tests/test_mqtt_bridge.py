@@ -187,3 +187,51 @@ class TestSignalHandler:
         assert not _mod._shutdown
         _signal_handler(2, None)
         assert _mod._shutdown
+
+
+class TestRunProducer:
+    def setup_method(self):
+        _mod._message_queue.queue.clear()
+        _mod._shutdown = True
+
+    def teardown_method(self):
+        _mod._shutdown = False
+
+    def test_buffer_error_retries_instead_of_dropping(self):
+        producer = MagicMock()
+        producer.produce.side_effect = [BufferError("full"), None]
+        _mod._message_queue.put(("t", b"v"))
+        _mod._run_producer(producer)
+        assert producer.produce.call_count == 2
+        producer.poll.assert_any_call(1)
+
+    def test_unexpected_exception_does_not_kill_thread(self):
+        producer = MagicMock()
+        producer.produce.side_effect = [RuntimeError("x"), None]
+        _mod._message_queue.put(("t", b"1"))
+        _mod._message_queue.put(("t", b"2"))
+        _mod._run_producer(producer)
+        assert producer.produce.call_count == 2
+
+    def test_delivery_callback_logs_error(self, caplog):
+        msg = MagicMock()
+        msg.topic.return_value = "t"
+        with caplog.at_level("ERROR"):
+            _mod._on_delivery("boom", msg)
+        assert "delivery failed" in caplog.text
+
+    def test_producer_is_idempotent(self):
+        with patch("mqtt_bridge.Producer") as cls:
+            _build_producer()
+        assert cls.call_args[0][0]["enable.idempotence"] is True
+
+    def test_full_queue_drops_with_timeout(self):
+        msg = MagicMock()
+        msg.topic = "acme/iot/sensors"
+        msg.payload = b"{}"
+        with patch.object(_mod, "_message_queue", _mod.queue.Queue(maxsize=1)) as q, patch.object(
+            _mod, "QUEUE_PUT_TIMEOUT", 0.01
+        ):
+            on_message(None, None, msg)
+            on_message(None, None, msg)
+            assert q.qsize() == 1

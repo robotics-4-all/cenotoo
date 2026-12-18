@@ -38,6 +38,7 @@ def _connect():
         user=POSTGRES_USER,
         password=POSTGRES_PASSWORD,
     )
+    _conn.autocommit = True
     logger.info("Connected to PostgreSQL at %s:%s", POSTGRES_HOST, POSTGRES_PORT)
 
 
@@ -45,14 +46,27 @@ def _hash_key(raw):
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _query_one(sql, params, cursor_factory=None):
+    """Run a query; on a dead connection reconnect once and retry once."""
+    for attempt in (0, 1):
+        try:
+            with _conn.cursor(cursor_factory=cursor_factory) as cur:
+                cur.execute(sql, params)
+                return cur.fetchone()
+        except (psycopg2.OperationalError, psycopg2.InterfaceError):
+            if attempt:
+                raise
+            logger.warning("PostgreSQL connection lost, reconnecting")
+            _connect()
+
+
 def _lookup_key(hashed, project_id):
     try:
-        with _conn.cursor(cursor_factory=psycopg2.extras.NamedTupleCursor) as cur:
-            cur.execute(
-                "SELECT key_type FROM api_keys WHERE api_key=%s AND project_id=%s LIMIT 1",
-                (hashed, project_id),
-            )
-            return cur.fetchone()
+        return _query_one(
+            "SELECT key_type FROM api_keys WHERE api_key=%s AND project_id=%s LIMIT 1",
+            (hashed, project_id),
+            psycopg2.extras.NamedTupleCursor,
+        )
     except Exception as e:
         logger.error("PostgreSQL error (key lookup): %s", e)
         return None
@@ -61,8 +75,8 @@ def _lookup_key(hashed, project_id):
 def _topic_belongs_to_project(project_id, org_name, project_name, collection_name):
     """Check that the three topic segments name a collection of this project."""
     try:
-        with _conn.cursor() as cur:
-            cur.execute(
+        return (
+            _query_one(
                 "SELECT 1 FROM project p "
                 "JOIN organization o ON o.id = p.organization_id "
                 "JOIN collection c ON c.project_id = p.id "
@@ -70,7 +84,8 @@ def _topic_belongs_to_project(project_id, org_name, project_name, collection_nam
                 "AND c.collection_name=%s",
                 (project_id, org_name, project_name, collection_name),
             )
-            return cur.fetchone() is not None
+            is not None
+        )
     except Exception as e:
         logger.error("PostgreSQL error (topic lookup): %s", e)
         return False
@@ -78,6 +93,11 @@ def _topic_belongs_to_project(project_id, org_name, project_name, collection_nam
 
 @app.get("/health")
 def health():
+    try:
+        _query_one("SELECT 1", None)
+    except Exception as e:
+        logger.error("Health check failed: %s", e)
+        return {"status": "unhealthy"}, 503
     return {"status": "ok"}, 200
 
 

@@ -796,3 +796,24 @@ class TestDeletedTable:
         with pytest.raises(_mod.NoHostAvailable):
             self._run(mock_consumer_cls, mock_connect, table_still_exists=True)
         mock_consumer_cls.return_value.commit.assert_not_called()
+
+
+class TestInvalidRequestRow:
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_bad_row_is_committed_and_loop_continues(self, mock_consumer_cls, mock_connect):
+        session = MagicMock()
+        prepared = MagicMock()
+        prepared.column_metadata = []
+        session.prepare.return_value = prepared
+
+        def execute(statement, *args):
+            if statement is prepared:
+                raise _mod.InvalidRequest("Invalid null value in condition for column key")
+            return _column_rows("key", "temperature")
+
+        session.execute.side_effect = execute
+        mock_connect.return_value = (MagicMock(), session)
+        msg = _make_message("org1.proj1.coll1", b'{"temperature": 1.0}', key=b"k")
+        consumer_instance = _run_consumer(mock_consumer_cls, [msg])
+        consumer_instance.commit.assert_called_once()

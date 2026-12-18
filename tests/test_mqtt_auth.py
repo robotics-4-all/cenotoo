@@ -185,6 +185,32 @@ class TestAuthAcl:
 
 class TestHealthEndpoint:
     def test_returns_200(self):
+        _mod._conn, _ = _make_pg_conn(fetchone_return=(1,))
         with _mod.app.test_client() as c:
             r = c.get("/health")
             assert r.status_code == 200
+
+    def test_returns_503_when_db_down(self):
+        _mod._conn, _ = _make_pg_conn(side_effect=Exception("db down"))
+        with _mod.app.test_client() as c:
+            assert c.get("/health").status_code == 503
+
+
+class TestReconnect:
+    def test_dead_connection_reconnects_and_retries(self):
+        import psycopg2
+
+        dead, _ = _make_pg_conn(side_effect=psycopg2.OperationalError("server closed"))
+        fresh, _ = _make_pg_conn(fetchone_return=_make_row(key_type="write"))
+        _mod._conn = dead
+
+        def fake_connect():
+            _mod._conn = fresh
+
+        original = _mod._connect
+        _mod._connect = fake_connect
+        try:
+            result = _lookup_key("hashed", uuid.uuid4())
+        finally:
+            _mod._connect = original
+        assert result.key_type == "write"
