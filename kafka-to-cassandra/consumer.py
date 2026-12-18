@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 from cassandra import InvalidRequest
 from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster
+from cassandra.cluster import Cluster, NoHostAvailable
 from confluent_kafka import Consumer, KafkaError, KafkaException
 
 logging.basicConfig(
@@ -320,7 +320,8 @@ def consume_and_store():
                     consumer.commit(message=msg, asynchronous=False)
                     continue
 
-            columns = list(message_data)
+            # Sorted so the cached statement and the bound values share one column order
+            columns = sorted(message_data)
             col_key = (keyspace_name, table_name, frozenset(columns))
             if col_key not in prepared_cache:
                 col_str = ", ".join(_quote(col) for col in columns)
@@ -358,6 +359,22 @@ def consume_and_store():
                     keyspace_name,
                     table_name,
                     exc,
+                )
+                consumer.commit(message=msg, asynchronous=False)
+                continue
+            except (InvalidRequest, NoHostAvailable):
+                prepared_cache.pop(col_key, None)
+                _table_columns_cache.pop((keyspace_name, table_name), None)
+                # Raises if Cassandra is down, so the message stays uncommitted
+                table_exists = session.execute(
+                    "SELECT table_name FROM system_schema.tables "
+                    "WHERE keyspace_name=%s AND table_name=%s",
+                    (keyspace_name, table_name),
+                ).one()
+                if table_exists:
+                    raise
+                logger.warning(
+                    "Skipping message: table %s.%s was deleted", keyspace_name, table_name
                 )
                 consumer.commit(message=msg, asynchronous=False)
                 continue

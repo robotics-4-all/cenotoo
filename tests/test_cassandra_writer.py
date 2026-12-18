@@ -727,3 +727,72 @@ class TestEnvelopeEdgeGuards:
         query = session.prepare.call_args[0][0]
         assert _parsed_columns(query) == ["payload"]
         assert insert_calls[0][1][0] == ["raw-string"]
+
+
+class TestColumnOrder:
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_reordered_fields_land_in_their_own_columns(self, mock_consumer_cls, mock_connect):
+        session = MagicMock()
+
+        def prepare(query):
+            prepared = MagicMock()
+            prepared.column_metadata = []
+            prepared.columns = _parsed_columns(query)
+            return prepared
+
+        session.prepare.side_effect = prepare
+        insert_calls = []
+        session.execute.side_effect = _schema_aware_execute(
+            ["key", "timestamp", "day", "id", "aa", "bb"], insert_calls
+        )
+        mock_connect.return_value = (MagicMock(), session)
+
+        first = {"key": "first", "timestamp": "2026-12-17T10:00:00", "aa": 1.0, "bb": 2.0}
+        swapped = {"key": "swapped", "timestamp": "2026-12-17T10:01:00", "bb": 2.0, "aa": 1.0}
+        messages = [
+            _make_message("org1.proj1.coll1", json.dumps(m).encode("utf-8"))
+            for m in (first, swapped)
+        ]
+        _run_consumer(mock_consumer_cls, messages)
+
+        assert len(insert_calls) == 2
+        for statement, args in insert_calls:
+            row = dict(zip(statement.columns, args[0]))
+            assert (row["aa"], row["bb"]) == (1.0, 2.0), row["key"]
+
+
+class TestDeletedTable:
+    def _run(self, mock_consumer_cls, mock_connect, table_still_exists):
+        """Insert fails with NoHostAvailable; system_schema.tables says whether table exists."""
+        session = MagicMock()
+        prepared = MagicMock()
+        prepared.column_metadata = []
+        session.prepare.return_value = prepared
+
+        def execute(statement, *args):
+            if statement is prepared:
+                raise _mod.NoHostAvailable("Unknown CF", {})
+            result = MagicMock()
+            if "system_schema.tables" in statement:
+                result.one.return_value = MagicMock() if table_still_exists else None
+                return result
+            return _column_rows("key", "temperature")
+
+        session.execute.side_effect = execute
+        mock_connect.return_value = (MagicMock(), session)
+        msg = _make_message("org1.proj1.coll1", b'{"temperature": 1.0}', key=b"k")
+        return _run_consumer(mock_consumer_cls, [msg])
+
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_skips_and_commits_when_table_was_dropped(self, mock_consumer_cls, mock_connect):
+        consumer_instance = self._run(mock_consumer_cls, mock_connect, table_still_exists=False)
+        consumer_instance.commit.assert_called_once()
+
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_raises_without_commit_when_table_exists(self, mock_consumer_cls, mock_connect):
+        with pytest.raises(_mod.NoHostAvailable):
+            self._run(mock_consumer_cls, mock_connect, table_still_exists=True)
+        mock_consumer_cls.return_value.commit.assert_not_called()
