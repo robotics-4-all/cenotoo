@@ -51,9 +51,18 @@ class TestValidateIdentifier:
         with pytest.raises(ValueError, match="Invalid CQL identifier"):
             _validate_identifier("")
 
-    def test_rejects_starts_with_number(self):
-        with pytest.raises(ValueError, match="Invalid CQL identifier"):
-            _validate_identifier("1column")
+    def test_valid_leading_digit(self):
+        assert _validate_identifier("1column") == "1column"
+
+
+class TestTopicPattern:
+    def test_matches_every_name_the_api_accepts(self):
+        for topic in ("org1.proj1.coll1", "Org.itc.ARSO_Sensors_v9", "org.test_special.3rwq21"):
+            assert re.match(_mod.TOPIC_PATTERN, topic)
+
+    def test_ignores_other_topics(self):
+        for topic in ("__consumer_offsets", "org.project", "org.project.coll.extra"):
+            assert not re.match(_mod.TOPIC_PATTERN, topic)
 
 
 class TestConnectCassandra:
@@ -238,7 +247,7 @@ def _column_rows(*names):
 def _parsed_columns(query):
     """Return the column names of an INSERT statement, in order."""
     inner = query.split("(", 1)[1].split(")", 1)[0]
-    return [col.strip() for col in inner.split(",")]
+    return re.findall(r'"([^"]+)"', inner)
 
 
 def _schema_aware_execute(table_columns, insert_calls):
@@ -593,6 +602,76 @@ class TestRestPathRegression:
         assert values == {"key": "rest-key", **value}
 
 
+class TestQuotedNames:
+    def _insert(self, mock_consumer_cls, mock_connect, topic, columns, value):
+        """Run one message through the writer; return (query, inserted values, consumer)."""
+        session = MagicMock()
+        prepared = MagicMock()
+        prepared.column_metadata = []
+        session.prepare.return_value = prepared
+        insert_calls = []
+        session.execute.side_effect = _schema_aware_execute(columns, insert_calls)
+        mock_connect.return_value = (MagicMock(), session)
+
+        msg = _make_message(topic, json.dumps(value).encode("utf-8"), key=b"k")
+        consumer_instance = _run_consumer(mock_consumer_cls, [msg])
+
+        query = session.prepare.call_args[0][0]
+        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
+        return query, values, consumer_instance
+
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_capital_letters_are_kept(self, mock_consumer_cls, mock_connect):
+        query, values, consumer_instance = self._insert(
+            mock_consumer_cls,
+            mock_connect,
+            "Hivelab.itc.ARSO_Sensors_v9",
+            ["key", "Temp"],
+            {"Temp": 1.5},
+        )
+
+        assert query.startswith('INSERT INTO "Hivelab"."itc_ARSO_Sensors_v9" (')
+        assert values == {"key": "k", "Temp": 1.5}
+        consumer_instance.commit.assert_called_once()
+
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_nested_fields_go_to_their_flattened_columns(self, mock_consumer_cls, mock_connect):
+        _, values, _ = self._insert(
+            mock_consumer_cls,
+            mock_connect,
+            "org1.proj1.coll1",
+            ["key", "readings$air$temp", "device-info$id", "tags"],
+            {
+                "readings": {"air": {"temp": 21.0}},
+                "device-info": {"id": "d1"},
+                "tags": ["a", "b"],
+            },
+        )
+
+        assert values == {
+            "key": "k",
+            "readings$air$temp": 21.0,
+            "device-info$id": "d1",
+            "tags": ["a", "b"],
+        }
+
+    @patch("cassandra_writer._table_columns", return_value=None)
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_quotes_in_column_names_are_escaped(
+        self, mock_consumer_cls, mock_connect, _mock_table_columns
+    ):
+        session = MagicMock()
+        session.prepare.return_value.column_metadata = []
+        mock_connect.return_value = (MagicMock(), session)
+        msg = _make_message("org1.proj1.coll1", b'{"a\\") VALUES (1); --": 1}')
+        _run_consumer(mock_consumer_cls, [msg])
+
+        assert '"a"") VALUES (1); --"' in session.prepare.call_args[0][0]
+
+
 class TestEnvelopeEdgeGuards:
     @patch("cassandra_writer._connect_cassandra")
     @patch("cassandra_writer.Consumer")
@@ -664,3 +743,93 @@ class TestEnvelopeEdgeGuards:
         query = session.prepare.call_args[0][0]
         assert _parsed_columns(query) == ["payload"]
         assert insert_calls[0][1][0] == ["raw-string"]
+
+
+class TestColumnOrder:
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_reordered_fields_land_in_their_own_columns(self, mock_consumer_cls, mock_connect):
+        session = MagicMock()
+
+        def prepare(query):
+            prepared = MagicMock()
+            prepared.column_metadata = []
+            prepared.columns = _parsed_columns(query)
+            return prepared
+
+        session.prepare.side_effect = prepare
+        insert_calls = []
+        session.execute.side_effect = _schema_aware_execute(
+            ["key", "timestamp", "day", "id", "aa", "bb"], insert_calls
+        )
+        mock_connect.return_value = (MagicMock(), session)
+
+        first = {"key": "first", "timestamp": "2026-12-17T10:00:00", "aa": 1.0, "bb": 2.0}
+        swapped = {"key": "swapped", "timestamp": "2026-12-17T10:01:00", "bb": 2.0, "aa": 1.0}
+        messages = [
+            _make_message("org1.proj1.coll1", json.dumps(m).encode("utf-8"))
+            for m in (first, swapped)
+        ]
+        _run_consumer(mock_consumer_cls, messages)
+
+        assert len(insert_calls) == 2
+        for statement, args in insert_calls:
+            row = dict(zip(statement.columns, args[0]))
+            assert (row["aa"], row["bb"]) == (1.0, 2.0), row["key"]
+
+
+class TestDeletedTable:
+    def _run(self, mock_consumer_cls, mock_connect, table_still_exists):
+        """Insert fails with NoHostAvailable; system_schema.tables says whether table exists."""
+        session = MagicMock()
+        prepared = MagicMock()
+        prepared.column_metadata = []
+        session.prepare.return_value = prepared
+
+        def execute(statement, *args):
+            if statement is prepared:
+                raise _mod.NoHostAvailable("Unknown CF", {})
+            result = MagicMock()
+            if "system_schema.tables" in statement:
+                result.one.return_value = MagicMock() if table_still_exists else None
+                return result
+            return _column_rows("key", "temperature")
+
+        session.execute.side_effect = execute
+        mock_connect.return_value = (MagicMock(), session)
+        msg = _make_message("org1.proj1.coll1", b'{"temperature": 1.0}', key=b"k")
+        return _run_consumer(mock_consumer_cls, [msg])
+
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_skips_and_commits_when_table_was_dropped(self, mock_consumer_cls, mock_connect):
+        consumer_instance = self._run(mock_consumer_cls, mock_connect, table_still_exists=False)
+        consumer_instance.commit.assert_called_once()
+
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_raises_without_commit_when_table_exists(self, mock_consumer_cls, mock_connect):
+        with pytest.raises(_mod.NoHostAvailable):
+            self._run(mock_consumer_cls, mock_connect, table_still_exists=True)
+        mock_consumer_cls.return_value.commit.assert_not_called()
+
+
+class TestInvalidRequestRow:
+    @patch("cassandra_writer._connect_cassandra")
+    @patch("cassandra_writer.Consumer")
+    def test_bad_row_is_committed_and_loop_continues(self, mock_consumer_cls, mock_connect):
+        session = MagicMock()
+        prepared = MagicMock()
+        prepared.column_metadata = []
+        session.prepare.return_value = prepared
+
+        def execute(statement, *args):
+            if statement is prepared:
+                raise _mod.InvalidRequest("Invalid null value in condition for column key")
+            return _column_rows("key", "temperature")
+
+        session.execute.side_effect = execute
+        mock_connect.return_value = (MagicMock(), session)
+        msg = _make_message("org1.proj1.coll1", b'{"temperature": 1.0}', key=b"k")
+        consumer_instance = _run_consumer(mock_consumer_cls, [msg])
+        consumer_instance.commit.assert_called_once()

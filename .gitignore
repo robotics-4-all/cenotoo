@@ -4,6 +4,7 @@ __pycache__/
 *.egg-info/
 dist/
 build/
+docs/
 .eggs/
 *.egg
 
@@ -50,5 +51,7 @@ recovery/
 deploy/k8s/cenotoo.env
 .rendered/
 
+# graphify knowledge graph output
+graphify-out/
 # Jupyter checkpoint files
 .ipynb_checkpoints/

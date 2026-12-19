@@ -7,7 +7,7 @@ import threading
 import time
 
 import paho.mqtt.client as mqtt
-from confluent_kafka import KafkaException, Producer
+from confluent_kafka import Producer
 
 logging.basicConfig(
     level=logging.INFO,
@@ -28,7 +28,9 @@ KAFKA_SASL_MECHANISM = os.getenv("KAFKA_SASL_MECHANISM", "PLAIN")
 KAFKA_SECURITY_PROTOCOL = os.getenv("KAFKA_SECURITY_PROTOCOL", "SASL_PLAINTEXT")
 
 _shutdown = False
-_message_queue = queue.Queue()
+QUEUE_MAX = int(os.getenv("MQTT_QUEUE_MAX", "10000"))
+QUEUE_PUT_TIMEOUT = 5.0
+_message_queue = queue.Queue(maxsize=QUEUE_MAX)
 
 
 def _signal_handler(signum, frame):
@@ -68,7 +70,7 @@ def _build_envelope(mqtt_topic, raw_payload, client_id):
 def on_connect(client, userdata, flags, rc):
     if rc == 0:
         logger.info("Connected to MQTT broker at %s:%s", MQTT_BROKER_HOST, MQTT_BROKER_PORT)
-        client.subscribe("#")
+        client.subscribe("#", qos=1)
         logger.info("Subscribed to MQTT topic: #")
     else:
         logger.error("Failed to connect to MQTT broker, return code: %s", rc)
@@ -87,7 +89,20 @@ def on_message(client, userdata, msg):
         logger.warning("Skipping invalid MQTT topic (expected exactly 3 segments): %s", msg.topic)
         return
     envelope = _build_envelope(msg.topic, msg.payload, MQTT_CLIENT_ID)
-    _message_queue.put((kafka_topic, json.dumps(envelope).encode("utf-8")))
+    try:
+        # Blocking put backpressures the MQTT network loop instead of growing memory
+        _message_queue.put(
+            (kafka_topic, json.dumps(envelope).encode("utf-8")), timeout=QUEUE_PUT_TIMEOUT
+        )
+    except queue.Full:
+        logger.error(
+            "Queue full for %ss, dropping message on topic %s", QUEUE_PUT_TIMEOUT, msg.topic
+        )
+
+
+def _on_delivery(err, msg):
+    if err is not None:
+        logger.error("Kafka delivery failed for topic %s: %s", msg.topic(), err)
 
 
 def _run_producer(producer):
@@ -98,17 +113,22 @@ def _run_producer(producer):
             producer.poll(0)
             continue
         try:
-            producer.produce(kafka_topic, value)
+            while True:
+                try:
+                    producer.produce(kafka_topic, value, on_delivery=_on_delivery)
+                    break
+                except BufferError:
+                    logger.warning("Kafka producer buffer full, retrying topic %s", kafka_topic)
+                    producer.poll(1)
             producer.poll(0)
-        except BufferError:
-            logger.warning("Kafka producer buffer full, dropping message on topic %s", kafka_topic)
-        except KafkaException as exc:
-            logger.error("Kafka produce error on topic %s: %s", kafka_topic, exc)
-        _message_queue.task_done()
+        except Exception:
+            logger.exception("Kafka produce error on topic %s", kafka_topic)
+        finally:
+            _message_queue.task_done()
 
 
 def _build_producer():
-    config = {"bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS}
+    config = {"bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS, "enable.idempotence": True}
     if KAFKA_USERNAME and KAFKA_PASSWORD:
         config.update(
             {
@@ -127,7 +147,9 @@ def main():
     producer_thread.start()
     logger.info("Kafka producer thread started")
 
-    client = mqtt.Client(client_id=MQTT_CLIENT_ID)
+    client = mqtt.Client(
+        mqtt.CallbackAPIVersion.VERSION1, client_id=MQTT_CLIENT_ID, clean_session=False
+    )
     if MQTT_USERNAME and MQTT_PASSWORD:
         client.username_pw_set(MQTT_USERNAME, MQTT_PASSWORD)
 

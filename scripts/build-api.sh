@@ -201,8 +201,6 @@ if [ "$DO_CONFIGURE" = "true" ]; then
         warn "Using default Cassandra password"
     fi
 
-    prompt ORG_ID "Organization ID (UUID):" "00000000-0000-0000-0000-000000000001"
-
     echo ""
     info "Writing K8s secrets ..."
 
@@ -238,7 +236,6 @@ EOF
     ok "Wrote $SECRETS_DIR/api-secrets.yaml"
     ok "Wrote $SECRETS_DIR/cassandra-superuser.yaml"
 
-    CONFIGURED_ORG_ID="$ORG_ID"
 fi
 
 # ── Step: Test (optional) ────────────────────────────────────────────────────
@@ -351,7 +348,7 @@ echo -e "  │  ${GREEN}✓${RESET} Imported into k3s                         �
 [ "$DO_PUSH" = "true" ] && echo -e "  │  ${GREEN}✓${RESET} Pushed to registry                        │"
 echo -e "  └──────────────────────────────────────────────┘"
 
-if [ "${CONFIGURED_ORG_ID:-}" != "" ]; then
+if [ "$DO_CONFIGURE" = "true" ]; then
     echo ""
     echo -e "  ${BOLD}Next steps:${RESET}"
     echo -e "  ${DIM}1. Deploy:    sudo ./scripts/07-deploy-cenotoo.sh${RESET}"

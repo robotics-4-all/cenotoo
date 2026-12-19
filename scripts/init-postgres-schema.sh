@@ -88,7 +88,7 @@ ok "PostgreSQL is responsive"
 info "Applying schema from $INIT_SQL ..."
 
 run_psql < "$INIT_SQL"
-ok "Schema applied (10 tables)"
+ok "Schema applied (11 tables)"
 
 # ---------------------------------------------------------------------------
 # Verify all expected tables exist
@@ -100,6 +100,7 @@ EXPECTED=(
     "collection"
     "api_keys"
     "users"
+    "user_projects"
     "revoked_tokens"
     "flink_jobs"
     "device"

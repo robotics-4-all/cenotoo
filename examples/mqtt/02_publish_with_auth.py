@@ -12,8 +12,9 @@ Authentication:
 
 Authorisation (ACL):
     The topic MUST be  \"{org}/{project}/{collection}\" where:
-      - {org}     matches the organization_name for ORGANIZATION_ID
+      - {org}     matches the name of the organization that owns the project
       - {project} matches the project_name for the given project_id
+      - {collection} is an existing collection of that project
     Any other topic is rejected (ACL deny → publish silently dropped).
 
 This example shows how to obtain credentials via the REST API and then
