@@ -26,6 +26,8 @@ POSTGRES_USER = os.getenv("POSTGRES_USER", "cenotoo")
 POSTGRES_PASSWORD = os.getenv("POSTGRES_PASSWORD", "cenotoo")
 MQTT_BRIDGE_USERNAME = os.getenv("MQTT_BRIDGE_USERNAME", "cenotoo-bridge")
 MQTT_BRIDGE_PASSWORD = os.getenv("MQTT_BRIDGE_PASSWORD", "")
+# Loopback by default: only the Mosquitto sidecar in the same pod calls these endpoints.
+MQTT_AUTH_HOST = os.getenv("MQTT_AUTH_HOST", "127.0.0.1")
 
 app = Flask(__name__)
 _conn = None  # pylint: disable=invalid-name  # mutable connection; tests replace it
@@ -183,4 +185,4 @@ if __name__ == "__main__":
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
     _connect()
-    app.run(host="0.0.0.0", port=8080, threaded=True)
+    app.run(host=MQTT_AUTH_HOST, port=8080, threaded=True)
