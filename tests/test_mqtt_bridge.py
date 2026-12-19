@@ -232,8 +232,9 @@ class TestRunProducer:
         msg = MagicMock()
         msg.topic = "acme/iot/sensors"
         msg.payload = b"{}"
-        with patch.object(_mod, "_message_queue", _mod.queue.Queue(maxsize=1)) as q, patch.object(
-            _mod, "QUEUE_PUT_TIMEOUT", 0.01
+        with (
+            patch.object(_mod, "_message_queue", _mod.queue.Queue(maxsize=1)) as q,
+            patch.object(_mod, "QUEUE_PUT_TIMEOUT", 0.01),
         ):
             on_message(None, None, msg)
             on_message(None, None, msg)

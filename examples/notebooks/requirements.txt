@@ -4,4 +4,4 @@ paho-mqtt==2.1.0
 aiocoap
 jupyter
 python-dotenv>=1.2.2
-requests>=2.32.5
+requests>=2.34.2

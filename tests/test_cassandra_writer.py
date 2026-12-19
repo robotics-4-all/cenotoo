@@ -397,7 +397,7 @@ class TestEnvelopePersistence:
         assert len(insert_calls) == 1
         statement, args = insert_calls[0]
         assert statement is prepared
-        values = dict(zip(_parsed_columns(query), args[0]))
+        values = dict(zip(_parsed_columns(query), args[0], strict=True))
         assert values == {
             "key": "sensor-1",
             "timestamp": "2026-01-01T00:00:00+00:00",
@@ -422,7 +422,7 @@ class TestEnvelopePersistence:
         _run_consumer(mock_consumer_cls, [msg])
 
         query = session.prepare.call_args[0][0]
-        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
+        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0], strict=True))
         assert values["key"] == "sensor-1"
 
     @patch("cassandra_writer._connect_cassandra")
@@ -443,7 +443,7 @@ class TestEnvelopePersistence:
         _run_consumer(mock_consumer_cls, [msg])
 
         query = session.prepare.call_args[0][0]
-        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
+        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0], strict=True))
         assert values["key"] == "kafka-key"
 
     @patch("cassandra_writer._connect_cassandra")
@@ -586,7 +586,7 @@ class TestRestPathRegression:
             "temperature",
         }
         assert len(insert_calls) == 1
-        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
+        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0], strict=True))
         assert values == {"key": "rest-key", **value}
 
 
@@ -605,7 +605,7 @@ class TestQuotedNames:
         consumer_instance = _run_consumer(mock_consumer_cls, [msg])
 
         query = session.prepare.call_args[0][0]
-        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
+        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0], strict=True))
         return query, values, consumer_instance
 
     @patch("cassandra_writer._connect_cassandra")
@@ -762,7 +762,7 @@ class TestColumnOrder:
 
         assert len(insert_calls) == 2
         for statement, args in insert_calls:
-            row = dict(zip(statement.columns, args[0]))
+            row = dict(zip(statement.columns, args[0], strict=True))
             assert (row["aa"], row["bb"]) == (1.0, 2.0), row["key"]
 
 

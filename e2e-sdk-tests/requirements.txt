@@ -2,4 +2,4 @@
 # SSH alternative for private checkouts:
 #   nostradamus-ioto-sdk @ git+ssh://git@github.com/robotics-4-all/nostradamus-ioto-sdk.git@<sha>
 nostradamus-ioto-sdk @ git+https://github.com/robotics-4-all/nostradamus-ioto-sdk.git@4fbcefb4746c6e6fd6a68b9a954c7f655e94a4d2
-pytest>=7.4.0
+pytest>=9.0.3
