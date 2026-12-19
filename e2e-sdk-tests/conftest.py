@@ -1,4 +1,6 @@
 """Shared fixtures for SDK-level e2e tests (require live Cenotoo API)."""
+# SDK imports are deferred so test collection works without the SDK installed.
+# pylint: disable=import-outside-toplevel,missing-function-docstring,redefined-outer-name
 
 import contextlib
 import os
@@ -28,7 +30,7 @@ def _cred_field(*keys: str) -> str:
         Path(__file__).resolve().parent.parent / ".secrets" / "credentials.txt"
     )
     try:
-        content = Path(path).read_text()
+        content = Path(path).read_text(encoding="utf-8")
     except OSError:
         return ""
     pattern = re.compile(r"^(?:" + "|".join(keys) + r")=(.*)$", re.MULTILINE)
@@ -38,12 +40,12 @@ def _cred_field(*keys: str) -> str:
     return match.group(1).strip().strip('"').strip("'")
 
 
-USERNAME = os.getenv("CENOTOO_USERNAME") or _cred_field(
-    "ADMIN_USERNAME", "CENOTOO_ADMIN_USERNAME"
-) or "nostradamus"
-PASSWORD = os.getenv("CENOTOO_PASSWORD") or _cred_field(
-    "ADMIN_PASSWORD", "CENOTOO_ADMIN_PASSWORD"
+USERNAME = (
+    os.getenv("CENOTOO_USERNAME")
+    or _cred_field("ADMIN_USERNAME", "CENOTOO_ADMIN_USERNAME")
+    or "nostradamus"
 )
+PASSWORD = os.getenv("CENOTOO_PASSWORD") or _cred_field("ADMIN_PASSWORD", "CENOTOO_ADMIN_PASSWORD")
 CA_BUNDLE = os.getenv("CENOTOO_CA_BUNDLE", "")
 E2E_PREFIX = os.getenv("E2E_PREFIX", "e2e")
 E2E_TIMEOUT_S = float(os.getenv("E2E_TIMEOUT_S", "300"))
@@ -120,7 +122,7 @@ def wait_for(
         try:
             if predicate(last):
                 return last
-        except Exception:
+        except Exception:  # pylint: disable=broad-exception-caught
             pass
         now = time.monotonic()
         if now >= next_heartbeat:
@@ -133,7 +135,10 @@ def wait_for(
 @pytest.fixture(scope="session")
 def e2e_env():
     if not CREDS_CONFIGURED:
-        pytest.skip("e2e requires CENOTOO_BASE_URL + CENOTOO_PASSWORD (CENOTOO_USERNAME optional, default nostradamus)")
+        pytest.skip(
+            "e2e requires CENOTOO_BASE_URL + CENOTOO_PASSWORD "
+            "(CENOTOO_USERNAME optional, default nostradamus)"
+        )
     return {"base_url": BASE_URL, "username": USERNAME, "password": PASSWORD}
 
 
@@ -198,3 +203,4 @@ def e2e_org(admin_client):
         return admin_client.organizations.get()
     except ResourceNotFoundError:
         pytest.skip("default organization 'nostradamus' not present on this server")
+        return None

@@ -1,3 +1,5 @@
+"""Live consumer: tails one Kafka topic and logs incoming messages in real time."""
+
 import logging
 import os
 import signal
@@ -21,11 +23,12 @@ PROJECT_NAME = os.getenv("PROJECT_NAME", "your_project_name")
 ORGANIZATION_NAME = os.getenv("ORGANIZATION_NAME", "your_organization_name")
 GROUP_ID = os.getenv("GROUP_ID", f"{PROJECT_NAME}.{COLLECTION_NAME}_live_group")
 
-_shutdown = False
+_shutdown = False  # pylint: disable=invalid-name  # mutable flag; tests set it directly
 
 
-def _signal_handler(signum, frame):
-    global _shutdown
+def _signal_handler(signum, _frame):
+    """Request a graceful shutdown on SIGTERM/SIGINT."""
+    global _shutdown  # pylint: disable=global-statement  # tests read/write _mod._shutdown
     logger.info("Received signal %s, shutting down gracefully...", signum)
     _shutdown = True
 
@@ -35,6 +38,7 @@ signal.signal(signal.SIGINT, _signal_handler)
 
 
 def get_kafka_consumer():
+    """Build a Kafka consumer that reads only new messages (latest offset)."""
     consumer_config = {
         "bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS,
         "group.id": GROUP_ID,
@@ -53,6 +57,7 @@ def get_kafka_consumer():
 
 
 def consume_and_broadcast(consumer, topic):
+    """Poll `topic` and log each message until shutdown, then close the consumer."""
     consumer.subscribe([topic])
     logger.info("Subscribed to topic: %s (group: %s)", topic, GROUP_ID)
 
@@ -62,10 +67,9 @@ def consume_and_broadcast(consumer, topic):
             if msg is None:
                 continue
             if msg.error():
-                if msg.error().code() == KafkaError._PARTITION_EOF:
+                if msg.error().code() == KafkaError._PARTITION_EOF:  # pylint: disable=protected-access
                     continue
-                else:
-                    logger.error("Kafka error: %s", msg.error())
+                logger.error("Kafka error: %s", msg.error())
             else:
                 # Placeholder for broadcasting the message
                 logger.info("Received message: %s", msg.value().decode("utf-8"))
@@ -77,7 +81,12 @@ def consume_and_broadcast(consumer, topic):
         logger.info("Shutdown complete")
 
 
+def main():
+    """Entry point: consume the configured org.project.collection topic."""
+    consume_and_broadcast(
+        get_kafka_consumer(), f"{ORGANIZATION_NAME}.{PROJECT_NAME}.{COLLECTION_NAME}"
+    )
+
+
 if __name__ == "__main__":
-    consumer = get_kafka_consumer()
-    topic = f"{ORGANIZATION_NAME}.{PROJECT_NAME}.{COLLECTION_NAME}"
-    consume_and_broadcast(consumer, topic)
+    main()

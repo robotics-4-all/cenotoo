@@ -30,7 +30,7 @@ Device ──MQTT publish──► Mosquitto ──► mqtt-bridge ──► Kaf
 
 ```bash
 pip install -r examples/mqtt/requirements.txt
-# paho-mqtt==2.1.0  confluent-kafka==2.3.0  requests  python-dotenv
+# paho-mqtt==2.1.0  confluent-kafka==2.3.0  requests==2.34.2  python-dotenv==1.2.2
 ```
 
 Expose services locally when running against a k3s cluster:

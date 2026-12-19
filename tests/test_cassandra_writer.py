@@ -1,3 +1,7 @@
+"""Tests for the kafka-to-cassandra writer (dynamic table inserts, coercion, commits)."""
+# pylint: disable=protected-access,missing-function-docstring,missing-class-docstring
+# pylint: disable=too-few-public-methods
+
 import importlib.util
 import json
 import logging
@@ -71,7 +75,7 @@ class TestConnectCassandra:
         mock_session = MagicMock()
         mock_cluster_cls.return_value.connect.return_value = mock_session
 
-        cluster, session = _connect_cassandra(["localhost"], 9042, max_retries=3)
+        _, session = _connect_cassandra(["localhost"], 9042, max_retries=3)
 
         mock_cluster_cls.assert_called_once_with(["localhost"], port=9042, auth_provider=None)
         assert session is mock_session
@@ -84,7 +88,7 @@ class TestConnectCassandra:
         mock_auth = MagicMock()
         mock_auth_cls.return_value = mock_auth
 
-        cluster, session = _connect_cassandra(
+        _, session = _connect_cassandra(
             ["localhost"], 9042, username="admin", password="secret", max_retries=3
         )
 
@@ -101,7 +105,7 @@ class TestConnectCassandra:
             mock_session,
         ]
 
-        cluster, session = _connect_cassandra(["localhost"], 9042, max_retries=3)
+        _, session = _connect_cassandra(["localhost"], 9042, max_retries=3)
 
         assert mock_cluster_cls.call_count == 2
         assert session is mock_session
@@ -109,7 +113,7 @@ class TestConnectCassandra:
 
     @patch("cassandra_writer.time.sleep")
     @patch("cassandra_writer.Cluster")
-    def test_raises_after_max_retries(self, mock_cluster_cls, mock_sleep):
+    def test_raises_after_max_retries(self, mock_cluster_cls, _mock_sleep):
         mock_cluster_cls.return_value.connect.side_effect = ConnectionError("refused")
 
         with pytest.raises(ConnectionError):
@@ -199,7 +203,7 @@ class TestConsumeAndStore:
         poll_responses = [msg, None]
         poll_count = [0]
 
-        def poll_with_shutdown(timeout):
+        def poll_with_shutdown(_timeout):
             idx = poll_count[0]
             result = poll_responses[idx] if idx < len(poll_responses) else None
             poll_count[0] += 1
@@ -266,7 +270,7 @@ def _run_consumer(mock_consumer_cls, messages):
     consumer_instance = mock_consumer_cls.return_value
     responses = list(messages)
 
-    def poll(timeout):
+    def poll(_timeout):
         if responses:
             return responses.pop(0)
         _mod._shutdown = True
@@ -409,7 +413,7 @@ class TestEnvelopePersistence:
         assert len(insert_calls) == 1
         statement, args = insert_calls[0]
         assert statement is prepared
-        values = dict(zip(_parsed_columns(query), args[0]))
+        values = dict(zip(_parsed_columns(query), args[0], strict=True))
         assert values == {
             "key": "sensor-1",
             "timestamp": "2026-01-01T00:00:00+00:00",
@@ -434,7 +438,7 @@ class TestEnvelopePersistence:
         _run_consumer(mock_consumer_cls, [msg])
 
         query = session.prepare.call_args[0][0]
-        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
+        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0], strict=True))
         assert values["key"] == "sensor-1"
 
     @patch("cassandra_writer._connect_cassandra")
@@ -455,7 +459,7 @@ class TestEnvelopePersistence:
         _run_consumer(mock_consumer_cls, [msg])
 
         query = session.prepare.call_args[0][0]
-        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
+        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0], strict=True))
         assert values["key"] == "kafka-key"
 
     @patch("cassandra_writer._connect_cassandra")
@@ -471,7 +475,7 @@ class TestEnvelopePersistence:
         consumer_instance = _run_consumer(mock_consumer_cls, [msg])
 
         session.prepare.assert_not_called()
-        assert insert_calls == []
+        assert not insert_calls
         consumer_instance.commit.assert_called_once()
 
     @patch("cassandra_writer._table_columns", return_value=None)
@@ -598,7 +602,7 @@ class TestRestPathRegression:
             "temperature",
         }
         assert len(insert_calls) == 1
-        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
+        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0], strict=True))
         assert values == {"key": "rest-key", **value}
 
 
@@ -617,7 +621,7 @@ class TestQuotedNames:
         consumer_instance = _run_consumer(mock_consumer_cls, [msg])
 
         query = session.prepare.call_args[0][0]
-        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0]))
+        values = dict(zip(_parsed_columns(query), insert_calls[0][1][0], strict=True))
         return query, values, consumer_instance
 
     @patch("cassandra_writer._connect_cassandra")
@@ -696,7 +700,7 @@ class TestEnvelopeEdgeGuards:
         assert "org1.proj1.coll1" in caplog.text
         for dropped in ("mqtt_topic", "payload", "ts", "client_id"):
             assert dropped in caplog.text
-        assert insert_calls == []
+        assert not insert_calls
         consumer_instance.commit.assert_called_once()
 
     @patch("cassandra_writer._connect_cassandra")
@@ -774,7 +778,7 @@ class TestColumnOrder:
 
         assert len(insert_calls) == 2
         for statement, args in insert_calls:
-            row = dict(zip(statement.columns, args[0]))
+            row = dict(zip(statement.columns, args[0], strict=True))
             assert (row["aa"], row["bb"]) == (1.0, 2.0), row["key"]
 
 
@@ -786,7 +790,7 @@ class TestDeletedTable:
         prepared.column_metadata = []
         session.prepare.return_value = prepared
 
-        def execute(statement, *args):
+        def execute(statement, *_args):
             if statement is prepared:
                 raise _mod.NoHostAvailable("Unknown CF", {})
             result = MagicMock()
@@ -823,7 +827,7 @@ class TestInvalidRequestRow:
         prepared.column_metadata = []
         session.prepare.return_value = prepared
 
-        def execute(statement, *args):
+        def execute(statement, *_args):
             if statement is prepared:
                 raise _mod.InvalidRequest("Invalid null value in condition for column key")
             return _column_rows("key", "temperature")

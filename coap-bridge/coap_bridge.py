@@ -1,3 +1,5 @@
+"""CoAP ingestion bridge: authenticated POSTs to /{org}/{project}/{collection} go to Kafka."""
+
 import asyncio
 import hashlib
 import json
@@ -9,9 +11,9 @@ import threading
 import time
 
 import aiocoap
-import aiocoap.resource as resource
 import psycopg2
 import psycopg2.extras
+from aiocoap import resource
 from aiocoap.numbers.codes import Code
 from confluent_kafka import Producer
 from flask import Flask
@@ -41,16 +43,17 @@ MAX_PAYLOAD_BYTES = int(os.getenv("MAX_PAYLOAD_BYTES", "1024"))
 
 # ── Global state ──────────────────────────────────────────────────────────────
 
-_shutdown = False
+_shutdown = False  # pylint: disable=invalid-name  # mutable flag; tests set it directly
 QUEUE_MAX = int(os.getenv("COAP_QUEUE_MAX", "10000"))
 _message_queue = queue.Queue(maxsize=QUEUE_MAX)
-_pg_conn = None
+_pg_conn = None  # pylint: disable=invalid-name  # mutable connection; tests replace it
 
 # ── PostgreSQL auth ────────────────────────────────────────────────────────────
 
 
 def _connect_postgres():
-    global _pg_conn
+    """(Re)open the module-level PostgreSQL connection used for API-key lookups."""
+    global _pg_conn  # pylint: disable=global-statement  # tests replace _mod._pg_conn
     _pg_conn = psycopg2.connect(
         host=POSTGRES_HOST,
         port=POSTGRES_PORT,
@@ -63,21 +66,25 @@ def _connect_postgres():
 
 
 def _hash_key(raw):
+    """Return the SHA-256 hex digest under which API keys are stored."""
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _fetch_one(sql, params, cursor_factory):
+    """Execute a query on the current connection and return the first row."""
+    with _pg_conn.cursor(cursor_factory=cursor_factory) as cur:
+        cur.execute(sql, params)
+        return cur.fetchone()
 
 
 def _query_one(sql, params, cursor_factory=None):
     """Run a query; on a dead connection reconnect once and retry once."""
-    for attempt in (0, 1):
-        try:
-            with _pg_conn.cursor(cursor_factory=cursor_factory) as cur:
-                cur.execute(sql, params)
-                return cur.fetchone()
-        except (psycopg2.OperationalError, psycopg2.InterfaceError):
-            if attempt:
-                raise
-            logger.warning("PostgreSQL connection lost, reconnecting")
-            _connect_postgres()
+    try:
+        return _fetch_one(sql, params, cursor_factory)
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
+        logger.warning("PostgreSQL connection lost, reconnecting")
+        _connect_postgres()
+    return _fetch_one(sql, params, cursor_factory)
 
 
 def _authenticate(raw_key, org_segment, project_segment, collection_segment):
@@ -98,7 +105,7 @@ def _authenticate(raw_key, org_segment, project_segment, collection_segment):
             (_hash_key(raw_key), org_segment, project_segment, collection_segment),
             psycopg2.extras.NamedTupleCursor,
         )
-    except Exception as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught  # any DB failure denies auth
         logger.error("PostgreSQL error (auth lookup): %s", exc)
         return None
     if row is None or row.key_type not in ("write", "master"):
@@ -111,6 +118,7 @@ def _authenticate(raw_key, org_segment, project_segment, collection_segment):
 
 
 def _build_producer():
+    """Create the idempotent Kafka producer, with SASL when credentials are set."""
     config = {"bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS, "enable.idempotence": True}
     if KAFKA_USERNAME and KAFKA_PASSWORD:
         config.update(
@@ -125,11 +133,13 @@ def _build_producer():
 
 
 def _on_delivery(err, msg):
+    """Log Kafka delivery failures reported asynchronously by the producer."""
     if err is not None:
         logger.error("Kafka delivery failed for topic %s: %s", msg.topic(), err)
 
 
 def _run_producer(producer):
+    """Drain the message queue into Kafka until shutdown and the queue is empty."""
     while not _shutdown or not _message_queue.empty():
         try:
             kafka_topic, value = _message_queue.get(timeout=1.0)
@@ -145,13 +155,14 @@ def _run_producer(producer):
                     logger.warning("Kafka producer buffer full, retrying topic %s", kafka_topic)
                     producer.poll(1)
             producer.poll(0)
-        except Exception:
+        except Exception:  # pylint: disable=broad-exception-caught  # keep the producer thread alive
             logger.exception("Kafka produce error on topic %s", kafka_topic)
         finally:
             _message_queue.task_done()
 
 
 def _build_envelope(coap_path, raw_payload, project_id):
+    """Wrap a raw CoAP payload (JSON, text or hex) in the Kafka message envelope."""
     try:
         payload = json.loads(raw_payload.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -171,41 +182,66 @@ def _build_envelope(coap_path, raw_payload, project_id):
 # ── CoAP resource tree ─────────────────────────────────────────────────────────
 
 
-async def _handle_ingest(request, loop):
-    """Core ingestion handler — shared by BridgeSite.render and render_to_pipe."""
+def _extract_api_key(request):
+    """Return the value of the ?key= URI query parameter, or None."""
+    for q in request.opt.uri_query or ():
+        if q.startswith("key="):
+            return q[4:]
+    return None
+
+
+def _parse_ingest_request(request):
+    """Validate method, path, size and key.
+
+    Returns (error_response, None) on failure or (None, (org, project, collection, key)).
+    """
     if request.code != aiocoap.POST:
-        return aiocoap.Message(code=Code.METHOD_NOT_ALLOWED)
+        return aiocoap.Message(code=Code.METHOD_NOT_ALLOWED), None
 
     path = request.opt.uri_path or ()
     # Strip trailing empty segment produced by a trailing slash
     path = tuple(p for p in path if p)
 
     if len(path) != 3:
-        return aiocoap.Message(
-            code=Code.BAD_REQUEST,
-            payload=b"URI must be exactly /{org}/{project}/{collection}",
+        return (
+            aiocoap.Message(
+                code=Code.BAD_REQUEST,
+                payload=b"URI must be exactly /{org}/{project}/{collection}",
+            ),
+            None,
         )
-
-    org, project, collection = path
 
     # Enforce payload size limit before any auth work
     if len(request.payload) > MAX_PAYLOAD_BYTES:
-        return aiocoap.Message(
-            code=Code.REQUEST_ENTITY_TOO_LARGE,
-            payload=b"Payload exceeds maximum allowed size",
+        return (
+            aiocoap.Message(
+                code=Code.REQUEST_ENTITY_TOO_LARGE,
+                payload=b"Payload exceeds maximum allowed size",
+            ),
+            None,
         )
 
     # Extract API key from URI query string: ?key=<value>
-    raw_key = None
-    for q in request.opt.uri_query or ():
-        if q.startswith("key="):
-            raw_key = q[4:]
-            break
+    raw_key = _extract_api_key(request)
     if not raw_key:
-        return aiocoap.Message(
-            code=Code.UNAUTHORIZED,
-            payload=b"Missing ?key= query parameter",
+        return (
+            aiocoap.Message(
+                code=Code.UNAUTHORIZED,
+                payload=b"Missing ?key= query parameter",
+            ),
+            None,
         )
+
+    org, project, collection = path
+    return None, (org, project, collection, raw_key)
+
+
+async def _handle_ingest(request, loop):
+    """Core ingestion handler — shared by BridgeSite.render and render_to_pipe."""
+    error_response, parsed = _parse_ingest_request(request)
+    if error_response is not None:
+        return error_response
+    org, project, collection, raw_key = parsed
 
     # Authenticate + ACL check (blocking Cassandra → thread pool executor)
     project_id = await loop.run_in_executor(None, _authenticate, raw_key, org, project, collection)
@@ -239,6 +275,7 @@ class BridgeSite(resource.Site):
     """
 
     def __init__(self, loop):
+        """Register the .well-known/core resource; other paths go to ingestion."""
         super().__init__()
         self._loop = loop
         self.add_resource(
@@ -247,6 +284,7 @@ class BridgeSite(resource.Site):
         )
 
     async def render(self, request):
+        """Route registered resources normally and everything else to ingestion."""
         try:
             child, subrequest = self._find_child_and_pathstripped_message(request)
         except KeyError:
@@ -254,12 +292,13 @@ class BridgeSite(resource.Site):
         return await child.render(subrequest)
 
     async def render_to_pipe(self, request):
+        """Pipe-based variant of render with the same routing rules."""
         try:
             child, subrequest = self._find_child_and_pathstripped_message(request.request)
         except KeyError:
             response = await _handle_ingest(request.request, self._loop)
             request.add_response(response)
-            return
+            return None
         request.request = subrequest
         return await child.render_to_pipe(request)
 
@@ -271,18 +310,18 @@ _health_app = Flask("coap-bridge-health")
 
 @_health_app.get("/health")
 def health():
+    """Liveness/readiness probe: reports only ok/unhealthy, details go to the log."""
     try:
         _query_one("SELECT 1", None)
-    except Exception as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught  # probe must never raise
         logger.error("Health check failed: %s", exc)
         return {"status": "unhealthy"}, 503
     return {"status": "ok"}, 200
 
 
 def _run_health_server():
-    import logging as _log
-
-    _log.getLogger("werkzeug").setLevel(_log.WARNING)
+    """Serve the HTTP health endpoint (runs in a daemon thread)."""
+    logging.getLogger("werkzeug").setLevel(logging.WARNING)
     _health_app.run(host="0.0.0.0", port=HEALTH_PORT, threaded=True)
 
 
@@ -290,6 +329,7 @@ def _run_health_server():
 
 
 async def _run_server():
+    """Run the CoAP server until SIGTERM/SIGINT, then shut the context down."""
     loop = asyncio.get_running_loop()
     site = BridgeSite(loop)
     context = await aiocoap.Context.create_server_context(site, bind=(COAP_HOST, COAP_PORT))
@@ -298,7 +338,7 @@ async def _run_server():
     stop = loop.create_future()
 
     def _on_signal():
-        global _shutdown
+        global _shutdown  # pylint: disable=global-statement  # tests read _mod._shutdown
         logger.info("Shutdown signal received")
         _shutdown = True
         if not stop.done():
@@ -313,6 +353,7 @@ async def _run_server():
 
 
 def main():
+    """Start the producer thread, health server and CoAP server; drain on exit."""
     _connect_postgres()
 
     producer = _build_producer()

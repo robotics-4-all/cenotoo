@@ -64,9 +64,11 @@ spec:
               cpu: "200m"
               memory: "128Mi"
           livenessProbe:
-            httpGet:
-              path: /health
-              port: 8080
+            exec:
+              command:
+                - python
+                - -c
+                - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=3)"
             initialDelaySeconds: 10
             periodSeconds: 10
         - name: mosquitto

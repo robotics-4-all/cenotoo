@@ -1,3 +1,6 @@
+"""Tests for the kafka-live-consumer service (Kafka -> stdout viewer)."""
+# pylint: disable=protected-access,missing-function-docstring,missing-class-docstring,duplicate-code
+
 import importlib.util
 import os
 import sys
@@ -59,7 +62,7 @@ class TestConsumeAndBroadcast:
 
         call_count = [0]
 
-        def poll_with_shutdown(timeout):
+        def poll_with_shutdown(_timeout):
             call_count[0] += 1
             if call_count[0] == 1:
                 return msg
@@ -85,7 +88,7 @@ class TestConsumeAndBroadcast:
 
         call_count = [0]
 
-        def poll_with_shutdown(timeout):
+        def poll_with_shutdown(_timeout):
             call_count[0] += 1
             if call_count[0] == 1:
                 return eof_msg
@@ -103,9 +106,8 @@ class TestConsumeAndBroadcast:
     def test_closes_consumer_on_shutdown(self):
         mock_consumer = MagicMock()
 
-        def immediate_shutdown(timeout):
+        def immediate_shutdown(_timeout):
             _mod._shutdown = True
-            return None
 
         mock_consumer.poll.side_effect = immediate_shutdown
         _mod._shutdown = False

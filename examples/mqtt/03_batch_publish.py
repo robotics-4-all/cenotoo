@@ -19,6 +19,7 @@ Run:
     MQTT_HOST=192.168.1.50 python examples/mqtt/03_batch_publish.py --count 20
 """
 
+# pylint: disable=invalid-name,duplicate-code  # digit-prefixed name; standalone examples
 from __future__ import annotations
 
 import argparse
@@ -37,13 +38,16 @@ ORG = os.getenv("ORG", "myorg")
 PROJECT = os.getenv("PROJECT", "myproject")
 COLLECTION = os.getenv("COLLECTION", "sensors")
 
-_stop = False
+
+class _StopFlag:  # pylint: disable=too-few-public-methods
+    """Mutable flag set by the signal handler to request a clean stop."""
+
+    requested = False
 
 
-def _handle_signal(signum, frame):
-    global _stop
+def _handle_signal(signum, _frame):
     print(f"\n[MAIN] Signal {signum} — stopping after current message ...")
-    _stop = True
+    _StopFlag.requested = True
 
 
 signal.signal(signal.SIGINT, _handle_signal)
@@ -63,7 +67,18 @@ def make_payload(device_id: str, seq: int) -> dict:
     }
 
 
-def main() -> None:
+class _Stats:  # pylint: disable=too-few-public-methods
+    """Counters shared between the publish loop and the paho callbacks."""
+
+    def __init__(self) -> None:
+        self.acked = 0
+        self.failed = 0
+        self.sent = 0
+        self.pending: list = []
+
+
+def _parse_args() -> argparse.Namespace:
+    """Parse command-line flags."""
     parser = argparse.ArgumentParser(description="Batch MQTT publish example")
     parser.add_argument(
         "--count",
@@ -77,11 +92,11 @@ def main() -> None:
         "--devices", type=int, default=3, help="Number of simulated device IDs to rotate"
     )
     parser.add_argument("--topic", default=None, help="Override MQTT topic")
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    topic = args.topic or f"{ORG}/{PROJECT}/{COLLECTION}"
-    device_ids = [f"sensor-{i:02d}" for i in range(1, args.devices + 1)]
 
+def _build_client(stats: _Stats) -> mqtt.Client:
+    """Create an MQTT client with callbacks wired to the shared stats."""
     client = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
         client_id=f"cenotoo-batch-{uuid.uuid4().hex[:6]}",
@@ -93,20 +108,70 @@ def main() -> None:
     if username and password:
         client.username_pw_set(username, password)
 
-    acked = 0
-    failed = 0
-    pending: list = []
+    def on_publish(_cli, _userdata, _mid, _reason_code=None, _properties=None):
+        stats.acked += 1
 
-    def on_publish(cli, userdata, mid, reason_code=None, properties=None):
-        nonlocal acked
-        acked += 1
-
-    def on_disconnect(cli, userdata, flags, reason_code, properties=None):
+    def on_disconnect(_cli, _userdata, _flags, reason_code, _properties=None):
         if reason_code != 0:
             print(f"[MQTT] Disconnect rc={reason_code}")
 
     client.on_publish = on_publish
     client.on_disconnect = on_disconnect
+    return client
+
+
+def _publish_one(client, args, topic, device, stats) -> None:
+    """Publish one message and update the QoS bookkeeping."""
+    seq = stats.sent
+    payload = make_payload(device, seq)
+    result = client.publish(topic, json.dumps(payload), qos=args.qos)
+
+    if args.qos == 1:
+        # For QoS 1 we can optionally wait; here we fire-and-forget
+        # and let on_publish count acks asynchronously.
+        stats.pending.append(result)
+        # Prune completed
+        stats.pending = [r for r in stats.pending if not r.is_published()]
+    elif result.rc != mqtt.MQTT_ERR_SUCCESS:
+        # QoS 0 — no ack, just check rc
+        stats.failed += 1
+
+    print(
+        f"  [{seq:4d}] {device}  temp={payload['temperature']:5.1f}°C  "
+        f"hum={payload['humidity']:4.1f}%  → mid={result.mid}"
+    )
+
+
+def _publish_loop(client, args, topic, stats, start) -> None:
+    """Publish until --count is reached or a stop signal arrives."""
+    device_ids = [f"sensor-{i:02d}" for i in range(1, args.devices + 1)]
+    while not _StopFlag.requested:
+        if args.count and stats.sent >= args.count:
+            break
+
+        device = random.choice(device_ids)
+        stats.sent += 1
+        _publish_one(client, args, topic, device, stats)
+
+        if args.interval > 0:
+            time.sleep(args.interval)
+
+        # Periodic stats
+        if stats.sent % 20 == 0:
+            elapsed = time.time() - start
+            rate = stats.sent / elapsed if elapsed > 0 else 0
+            print(
+                f"  -- {stats.sent} sent, {stats.acked} acked, {len(stats.pending)} pending, "
+                f"{rate:.1f} msg/s --"
+            )
+
+
+def main() -> None:
+    """Publish a batch of simulated sensor readings."""
+    args = _parse_args()
+    topic = args.topic or f"{ORG}/{PROJECT}/{COLLECTION}"
+    stats = _Stats()
+    client = _build_client(stats)
 
     print(f"[MQTT] Connecting to {MQTT_HOST}:{MQTT_PORT}  topic='{topic}'  qos={args.qos}")
     client.connect(MQTT_HOST, MQTT_PORT, keepalive=60)
@@ -119,67 +184,29 @@ def main() -> None:
     )
     print("-" * 60)
 
-    sent = 0
     start = time.time()
 
     try:
-        while not _stop:
-            if args.count and sent >= args.count:
-                break
-
-            device = random.choice(device_ids)
-            payload = make_payload(device, sent + 1)
-            payload_str = json.dumps(payload)
-
-            result = client.publish(topic, payload_str, qos=args.qos)
-            sent += 1
-
-            if args.qos == 1:
-                # For QoS 1 we can optionally wait; here we fire-and-forget
-                # and let on_publish count acks asynchronously.
-                pending.append(result)
-                # Prune completed
-                pending = [r for r in pending if not r.is_published()]
-            else:
-                # QoS 0 — no ack, just check rc
-                if result.rc != mqtt.MQTT_ERR_SUCCESS:
-                    failed += 1
-
-            print(
-                f"  [{sent:4d}] {device}  temp={payload['temperature']:5.1f}°C  "
-                f"hum={payload['humidity']:4.1f}%  → mid={result.mid}"
-            )
-
-            if args.interval > 0:
-                time.sleep(args.interval)
-
-            # Periodic stats
-            if sent % 20 == 0:
-                elapsed = time.time() - start
-                rate = sent / elapsed if elapsed > 0 else 0
-                print(
-                    f"  -- {sent} sent, {acked} acked, {len(pending)} pending, {rate:.1f} msg/s --"
-                )
-
+        _publish_loop(client, args, topic, stats, start)
     finally:
         # Wait for pending QoS 1 acks
-        if args.qos == 1 and pending:
-            print(f"[PUBLISH] Waiting for {len(pending)} pending acks ...")
-            for r in pending:
+        if args.qos == 1 and stats.pending:
+            print(f"[PUBLISH] Waiting for {len(stats.pending)} pending acks ...")
+            for r in stats.pending:
                 try:
                     r.wait_for_publish(timeout=3)
                 except RuntimeError:
-                    failed += 1
+                    stats.failed += 1
 
         time.sleep(0.3)
         client.loop_stop()
         client.disconnect()
 
         elapsed = time.time() - start
-        rate = sent / elapsed if elapsed > 0 else 0
+        rate = stats.sent / elapsed if elapsed > 0 else 0
         print("-" * 60)
         print(
-            f"[DONE] Sent={sent}  Acked={acked}  Failed={failed}  "
+            f"[DONE] Sent={stats.sent}  Acked={stats.acked}  Failed={stats.failed}  "
             f"Elapsed={elapsed:.1f}s  Rate={rate:.1f} msg/s"
         )
         print(f"       Kafka topic: {ORG}.{PROJECT}.{COLLECTION}")

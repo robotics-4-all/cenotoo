@@ -1,4 +1,6 @@
 """E2E: health/ready + organizations get/update."""
+# SDK imports are deferred so test collection works without the SDK installed.
+# pylint: disable=import-outside-toplevel,missing-function-docstring
 
 import pytest
 from conftest import requires_api, unique_name
@@ -42,9 +44,7 @@ def test_organization_get_and_update_roundtrip(admin_client, e2e_org):
             )
 
     try:
-        updated = admin_client.organizations.update(
-            description=f"{original_desc} {marker}".strip()
-        )
+        updated = admin_client.organizations.update(description=f"{original_desc} {marker}".strip())
         assert marker in (updated.description or "")
     finally:
         restored = admin_client.organizations.update(description=original_desc)
