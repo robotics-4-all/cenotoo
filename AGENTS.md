@@ -94,7 +94,7 @@ cenotoo/
 - **Python style**: No packages/modules, no type hints — consumers use `logging` module, init script uses `print()`
 - **Linting**: ruff (configured in `pyproject.toml`) — run `ruff check .` and `ruff format .`
 - **Testing**: pytest with `importlib`-based module loading (avoids `consumer.py` name collision between kafka-to-cassandra and kafka-live-consumer)
-- **Replication factor**: 2 everywhere (Kafka offsets, transactions, Cassandra keyspace)
+- **Replication factor**: Kafka 1 (single dual-role node — RF must never exceed the broker count), Cassandra keyspace 2
 - **Cassandra replication**: NetworkTopologyStrategy (configurable via `CASSANDRA_DC` and `CASSANDRA_RF` env vars)
 
 ## ANTI-PATTERNS (THIS PROJECT)

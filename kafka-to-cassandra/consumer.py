@@ -235,8 +235,7 @@ def consume_and_store():
         "group.id": KAFKA_CONSUMER_GROUP,
         "auto.offset.reset": "earliest",
         "enable.auto.commit": False,
-        # Pick up topics of new collections quickly; the default is 5 minutes
-        "topic.metadata.refresh.interval.ms": 10000,
+        "topic.metadata.refresh.interval.ms": 30000,
     }
     if KAFKA_USERNAME and KAFKA_PASSWORD:
         consumer_config.update(

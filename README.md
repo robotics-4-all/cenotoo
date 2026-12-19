@@ -349,6 +349,20 @@ curl -N "$BASE/projects/$PROJECT/collections/<cid>/stream" \
 
 ---
 
+## 📓 Example Notebooks
+
+`examples/notebooks/` contains 14 runnable notebooks, all authenticated with
+`X-API-Key` only:
+
+| Notebooks | Focus |
+|---|---|
+| `01`-`09` | SDK and transport walkthroughs: setup, scopes, MQTT, CoAP, Flink, async, plain `requests`, ingest/aggregate |
+| `10`-`14` | shorter key-only track: quickstart, REST pipeline, MQTT, CoAP, devices/shadow/rules |
+
+Start with `examples/notebooks/README.md`. No notebook asks for a username or
+password. A project-scoped key cannot create projects or mint keys - use the
+dashboard for those management-plane operations.
+
 ## 🔌 Device Ingestion
 
 ### MQTT
@@ -541,7 +555,7 @@ Notes:
 
 | Layer | Technology | Notes |
 |-------|------------|-------|
-| Message Streaming | Apache Kafka (KRaft) | No ZooKeeper; replication factor 2 |
+| Message Streaming | Apache Kafka (KRaft) | No ZooKeeper; one dual-role node, replication factor 1 |
 | Stream Processing | Apache Flink 1.18 | Exactly-once; K8s-native HA in production |
 | Time-series Storage | Apache Cassandra 4.x | Plain `StatefulSet`, `NetworkTopologyStrategy`, partition key `(day, key)` |
 | Metadata Storage | PostgreSQL 15 | Orgs, projects, users, API keys, device registry, rules |

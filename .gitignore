@@ -53,3 +53,5 @@ deploy/k8s/cenotoo.env
 
 # graphify knowledge graph output
 graphify-out/
+# Jupyter checkpoint files
+.ipynb_checkpoints/
