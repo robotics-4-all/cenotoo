@@ -3,5 +3,5 @@ nostradamus-ioto-sdk @ git+https://github.com/robotics-4-all/nostradamus-ioto-sd
 paho-mqtt==2.1.0
 aiocoap
 jupyter
-python-dotenv
-requests
+python-dotenv>=1.2.2
+requests>=2.32.5
