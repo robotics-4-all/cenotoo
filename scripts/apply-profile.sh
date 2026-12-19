@@ -13,7 +13,7 @@
 #   sudo ./scripts/apply-profile.sh                     # auto-detect from node RAM
 #   sudo ./scripts/apply-profile.sh --profile small --dry-run
 #
-# Exit codes: 0 ok, 1 error, 2 profile does not fit the node.
+# Exit codes: 0 ok, 1 error, 2 profile or Kafka topology does not fit the node.
 # =============================================================================
 set -euo pipefail
 
@@ -80,7 +80,7 @@ cenotoo_profile_apply all "$NAMESPACE"
 
 echo ""
 info "Rollout in progress — pods are recreated to pick up the new requests:"
-echo "  Kafka      : Strimzi rolls controllers, then brokers (one at a time)"
+echo "  Kafka      : single dual-role pod, recreated once (~1 min without Kafka)"
 echo "  Cassandra  : single replica, fully restarts (~2-3 min incl. readiness)"
 echo "  Flink      : JobManager + TaskManagers are recreated by the operator"
 echo ""
