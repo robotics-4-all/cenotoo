@@ -1,3 +1,6 @@
+"""Shared pytest fixtures for the Kafka/Cassandra mocks."""
+# pylint: disable=missing-function-docstring,redefined-outer-name
+
 from unittest.mock import MagicMock
 
 import pytest

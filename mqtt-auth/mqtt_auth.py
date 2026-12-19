@@ -1,3 +1,5 @@
+"""MQTT auth service: HTTP backend for the Mosquitto go-auth plugin (user and ACL checks)."""
+
 import hashlib
 import logging
 import os
@@ -26,11 +28,12 @@ MQTT_BRIDGE_USERNAME = os.getenv("MQTT_BRIDGE_USERNAME", "cenotoo-bridge")
 MQTT_BRIDGE_PASSWORD = os.getenv("MQTT_BRIDGE_PASSWORD", "")
 
 app = Flask(__name__)
-_conn = None
+_conn = None  # pylint: disable=invalid-name  # mutable connection; tests replace it
 
 
 def _connect():
-    global _conn
+    """(Re)open the module-level PostgreSQL connection used for key lookups."""
+    global _conn  # pylint: disable=global-statement  # tests replace _mod._conn
     _conn = psycopg2.connect(
         host=POSTGRES_HOST,
         port=POSTGRES_PORT,
@@ -43,31 +46,36 @@ def _connect():
 
 
 def _hash_key(raw):
+    """Return the SHA-256 hex digest under which API keys are stored."""
     return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _fetch_one(sql, params, cursor_factory):
+    """Execute a query on the current connection and return the first row."""
+    with _conn.cursor(cursor_factory=cursor_factory) as cur:
+        cur.execute(sql, params)
+        return cur.fetchone()
 
 
 def _query_one(sql, params, cursor_factory=None):
     """Run a query; on a dead connection reconnect once and retry once."""
-    for attempt in (0, 1):
-        try:
-            with _conn.cursor(cursor_factory=cursor_factory) as cur:
-                cur.execute(sql, params)
-                return cur.fetchone()
-        except (psycopg2.OperationalError, psycopg2.InterfaceError):
-            if attempt:
-                raise
-            logger.warning("PostgreSQL connection lost, reconnecting")
-            _connect()
+    try:
+        return _fetch_one(sql, params, cursor_factory)
+    except (psycopg2.OperationalError, psycopg2.InterfaceError):
+        logger.warning("PostgreSQL connection lost, reconnecting")
+        _connect()
+    return _fetch_one(sql, params, cursor_factory)
 
 
 def _lookup_key(hashed, project_id):
+    """Return the api_keys row for this key and project, or None (also on DB errors)."""
     try:
         return _query_one(
             "SELECT key_type FROM api_keys WHERE api_key=%s AND project_id=%s LIMIT 1",
             (hashed, project_id),
             psycopg2.extras.NamedTupleCursor,
         )
-    except Exception as e:
+    except Exception as e:  # pylint: disable=broad-exception-caught  # any DB failure denies auth
         logger.error("PostgreSQL error (key lookup): %s", e)
         return None
 
@@ -86,16 +94,17 @@ def _topic_belongs_to_project(project_id, org_name, project_name, collection_nam
             )
             is not None
         )
-    except Exception as e:
+    except Exception as e:  # pylint: disable=broad-exception-caught  # any DB failure denies ACL
         logger.error("PostgreSQL error (topic lookup): %s", e)
         return False
 
 
 @app.get("/health")
 def health():
+    """Liveness/readiness probe: reports only ok/unhealthy, details go to the log."""
     try:
         _query_one("SELECT 1", None)
-    except Exception as e:
+    except Exception as e:  # pylint: disable=broad-exception-caught  # probe must never raise
         logger.error("Health check failed: %s", e)
         return {"status": "unhealthy"}, 503
     return {"status": "ok"}, 200
@@ -103,6 +112,7 @@ def health():
 
 @app.post("/auth/user")
 def auth_user():
+    """mosquitto-go-auth user check: bridge superuser or project UUID + API key."""
     data = request.get_json(force=True, silent=True) or {}
     username = data.get("username", "")
     password = data.get("password", "")
@@ -131,6 +141,7 @@ def auth_user():
 
 @app.post("/auth/acl")
 def auth_acl():
+    """mosquitto-go-auth ACL check: publish only to the project's own collections."""
     data = request.get_json(force=True, silent=True) or {}
     username = data.get("username", "")
     topic = data.get("topic", "")
@@ -162,7 +173,8 @@ def auth_acl():
     return {}, 200
 
 
-def _handle_signal(signum, frame):
+def _handle_signal(signum, _frame):
+    """Exit cleanly on SIGTERM/SIGINT."""
     logger.info("Received signal %d, shutting down", signum)
     sys.exit(0)
 

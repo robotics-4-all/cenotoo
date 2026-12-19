@@ -1,8 +1,14 @@
+"""Tests for the mqtt-auth sidecar (Mosquitto go-auth HTTP backend)."""
+# pylint: disable=protected-access,missing-function-docstring,missing-class-docstring
+# pylint: disable=too-few-public-methods
+
 import importlib.util
 import os
 import sys
 import uuid
 from unittest.mock import MagicMock
+
+import psycopg2
 
 _AUTH_PATH = os.path.join(os.path.dirname(__file__), "..", "mqtt-auth", "mqtt_auth.py")
 _spec = importlib.util.spec_from_file_location("mqtt_auth", _AUTH_PATH)
@@ -198,8 +204,6 @@ class TestHealthEndpoint:
 
 class TestReconnect:
     def test_dead_connection_reconnects_and_retries(self):
-        import psycopg2
-
         dead, _ = _make_pg_conn(side_effect=psycopg2.OperationalError("server closed"))
         fresh, _ = _make_pg_conn(fetchone_return=_make_row(key_type="write"))
         _mod._conn = dead

@@ -1,14 +1,20 @@
+"""Unit tests for the CoAP bridge: envelope building, key hashing, inline auth, producer."""
+# pylint: disable=protected-access,missing-function-docstring,missing-class-docstring
+# pylint: disable=too-few-public-methods
+
 import importlib.util
 import os
 import sys
 import time
+import types
+import uuid
 from unittest.mock import MagicMock, patch
+
+import psycopg2
 
 _BRIDGE_PATH = os.path.join(os.path.dirname(__file__), "..", "coap-bridge", "coap_bridge.py")
 _spec = importlib.util.spec_from_file_location("coap_bridge", _BRIDGE_PATH)
 assert _spec and _spec.loader
-
-import types
 
 _aiocoap_mock = types.ModuleType("aiocoap")
 _aiocoap_mock.POST = MagicMock(name="POST")
@@ -45,22 +51,14 @@ _resource_mod.Site = _MockSite
 _resource_mod.WKCResource = MagicMock()
 
 _codes_mod = types.ModuleType("aiocoap.numbers.codes")
-_Code = MagicMock()
-_Code.METHOD_NOT_ALLOWED = "4.05"
-_Code.BAD_REQUEST = "4.00"
-_Code.REQUEST_ENTITY_TOO_LARGE = "4.13"
-_Code.UNAUTHORIZED = "4.01"
-_Code.CHANGED = "2.04"
-_codes_mod.Code = _Code
+_code_mock = MagicMock()
+_code_mock.METHOD_NOT_ALLOWED = "4.05"
+_code_mock.BAD_REQUEST = "4.00"
+_code_mock.REQUEST_ENTITY_TOO_LARGE = "4.13"
+_code_mock.UNAUTHORIZED = "4.01"
+_code_mock.CHANGED = "2.04"
+_codes_mod.Code = _code_mock
 
-_codes_mock = MagicMock()
-
-_Code = MagicMock()
-_Code.METHOD_NOT_ALLOWED = "4.05"
-_Code.BAD_REQUEST = "4.00"
-_Code.REQUEST_ENTITY_TOO_LARGE = "4.13"
-_Code.UNAUTHORIZED = "4.01"
-_Code.CHANGED = "2.04"
 sys.modules["aiocoap"] = _aiocoap_mock
 sys.modules["aiocoap.resource"] = _resource_mod
 sys.modules["aiocoap.numbers"] = types.ModuleType("aiocoap.numbers")
@@ -168,22 +166,16 @@ class TestAuthenticate:
         return row
 
     def test_valid_write_key_returns_project_id(self):
-        import uuid
-
         project_id = uuid.uuid4()
         _mod._pg_conn = _make_pg_conn_coap([self._key_row(project_id, "write")])
         assert _authenticate("rawkey", "myorg", "myproject", "coll") == str(project_id)
 
     def test_valid_master_key_returns_project_id(self):
-        import uuid
-
         project_id = uuid.uuid4()
         _mod._pg_conn = _make_pg_conn_coap([self._key_row(project_id, "master")])
         assert _authenticate("rawkey", "myorg", "myproject", "coll") == str(project_id)
 
     def test_read_key_is_rejected(self):
-        import uuid
-
         _mod._pg_conn = _make_pg_conn_coap([self._key_row(uuid.uuid4(), "read")])
         assert _authenticate("rawkey", "myorg", "myproject", "coll") is None
 
@@ -208,10 +200,6 @@ class TestAuthenticate:
         assert _authenticate("rawkey", "myorg", "myproject", "coll") is None
 
     def test_dead_connection_reconnects_and_retries(self):
-        import uuid
-
-        import psycopg2
-
         project_id = uuid.uuid4()
         dead = MagicMock()
         dead.cursor.side_effect = psycopg2.OperationalError("server closed")

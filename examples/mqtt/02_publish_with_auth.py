@@ -44,6 +44,7 @@ Run:
     python examples/mqtt/02_publish_with_auth.py --direct
 """
 
+# pylint: disable=invalid-name  # module name starts with a digit (ordered example)
 from __future__ import annotations
 
 import argparse
@@ -74,6 +75,7 @@ COLLECTION = os.getenv("COLLECTION", "sensors")
 # REST helpers — provision project + api key
 # ---------------------------------------------------------------------------
 def api_login(api_url: str, username: str, password: str) -> str:
+    """Exchange username/password for a bearer token."""
     resp = requests.post(
         f"{api_url}/token",
         data={"username": username, "password": password},
@@ -84,6 +86,7 @@ def api_login(api_url: str, username: str, password: str) -> str:
 
 
 def ensure_project(api_url: str, token: str, project_name: str) -> str:
+    """Return the id of the named project, creating it if missing."""
     headers = {"Authorization": f"Bearer {token}"}
     # Try to find existing project
     resp = requests.get(f"{api_url}/projects", headers=headers, timeout=10)
@@ -106,6 +109,7 @@ def ensure_project(api_url: str, token: str, project_name: str) -> str:
 
 
 def create_api_key(api_url: str, token: str, project_id: str) -> str:
+    """Create a write-scoped API key for the project and return it."""
     headers = {"Authorization": f"Bearer {token}"}
     resp = requests.post(
         f"{api_url}/projects/{project_id}/keys",
@@ -127,6 +131,7 @@ def create_api_key(api_url: str, token: str, project_id: str) -> str:
 # MQTT publish with given credentials
 # ---------------------------------------------------------------------------
 def mqtt_publish(username: str, password: str, topic: str, payload: dict) -> None:
+    """Publish one payload to the topic using project credentials."""
     client = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
         client_id=f"cenotoo-auth-example-{uuid.uuid4().hex[:6]}",
@@ -135,7 +140,7 @@ def mqtt_publish(username: str, password: str, topic: str, payload: dict) -> Non
     connected = {"ok": False, "rc": None}
     published = {"mid": None, "done": False}
 
-    def on_connect(cli, userdata, flags, reason_code, properties=None):
+    def on_connect(_cli, _userdata, _flags, reason_code, _properties=None):
         connected["rc"] = reason_code
         if reason_code == 0:
             connected["ok"] = True
@@ -149,15 +154,16 @@ def mqtt_publish(username: str, password: str, topic: str, payload: dict) -> Non
                 )
             elif reason_code == 5:
                 print(
-                    "       → Check topic matches {org}/{project}/{collection} for this project/org."
+                    "       → Check topic matches {org}/{project}/{collection} "
+                    "for this project/org."
                 )
 
-    def on_publish(cli, userdata, mid, reason_code=None, properties=None):
+    def on_publish(_cli, _userdata, mid, _reason_code=None, _properties=None):
         published["mid"] = mid
         published["done"] = True
         print(f"[MQTT] Publish acknowledged (mid={mid})")
 
-    def on_disconnect(cli, userdata, flags, reason_code, properties=None):
+    def on_disconnect(_cli, _userdata, _flags, reason_code, _properties=None):
         if reason_code != 0:
             print(f"[MQTT] Disconnect reason_code={reason_code}")
 
@@ -198,6 +204,7 @@ def mqtt_publish(username: str, password: str, topic: str, payload: dict) -> Non
 
 
 def main() -> None:
+    """Parse CLI flags, provision credentials (unless --direct) and publish."""
     parser = argparse.ArgumentParser(description="Authenticated MQTT publish example")
     parser.add_argument(
         "--direct",
@@ -214,7 +221,8 @@ def main() -> None:
         password = os.getenv("MQTT_PASSWORD", "")
         if not username or not password:
             print(
-                "ERROR: --direct requires MQTT_USERNAME (project_id) and MQTT_PASSWORD (api_key) env vars",
+                "ERROR: --direct requires MQTT_USERNAME (project_id) "
+                "and MQTT_PASSWORD (api_key) env vars",
                 file=sys.stderr,
             )
             sys.exit(2)
@@ -225,7 +233,7 @@ def main() -> None:
         print(f"[API] Logging in to {API_URL} as {API_USER} ...")
         try:
             token = api_login(API_URL, API_USER, API_PASS)
-        except Exception as exc:
+        except (requests.RequestException, KeyError, ValueError) as exc:
             print(f"[API] Login failed: {exc}", file=sys.stderr)
             print(
                 "      Hint: check CENOTOO_API_URL / CENOTOO_USER / CENOTOO_PASS", file=sys.stderr
@@ -252,7 +260,8 @@ def main() -> None:
     print("Verify ingestion:")
     print(f"  Kafka topic: {ORG}.{PROJECT_NAME}.{COLLECTION}")
     print(
-        f"  REST:  GET {API_URL}/projects/{project_id}/collections/<id>/get_data  (need collection id)"
+        f"  REST:  GET {API_URL}/projects/{project_id}/collections/<id>/get_data"
+        "  (need collection id)"
     )
     print(f"  CQL:   SELECT * FROM {ORG}.{PROJECT_NAME}_{COLLECTION} LIMIT 10;")
 

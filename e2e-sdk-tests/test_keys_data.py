@@ -1,4 +1,6 @@
 """E2E: project_keys lifecycle + api_key auth proof + data round-trip + stats."""
+# SDK imports are deferred so test collection works without the SDK installed.
+# pylint: disable=import-outside-toplevel,missing-function-docstring,too-many-locals
 
 from datetime import datetime, timedelta, timezone
 

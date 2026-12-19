@@ -1,3 +1,5 @@
+"""Kafka→Cassandra writer: consumes org.project.collection topics into Cassandra tables."""
+
 import json
 import logging
 import os
@@ -9,7 +11,10 @@ from datetime import datetime, timezone
 
 from cassandra import InvalidRequest
 from cassandra.auth import PlainTextAuthProvider
-from cassandra.cluster import Cluster, NoHostAvailable
+from cassandra.cluster import (  # pylint: disable=no-name-in-module  # members of compiled module
+    Cluster,
+    NoHostAvailable,
+)
 from confluent_kafka import Consumer, KafkaError, KafkaException
 
 logging.basicConfig(
@@ -36,11 +41,12 @@ TOPIC_PATTERN = "^[a-zA-Z0-9_]+\\.[a-zA-Z0-9_]+\\.[a-zA-Z0-9_]+$"
 # Valid keyspace and table names: what the API accepts, including a leading digit
 _VALID_IDENTIFIER = re.compile(r"^[a-zA-Z0-9_]+$")
 
-_shutdown = False
+_shutdown = False  # pylint: disable=invalid-name  # mutable flag; tests set it directly
 
 
-def _signal_handler(signum, frame):
-    global _shutdown
+def _signal_handler(signum, _frame):
+    """Request a graceful shutdown on SIGTERM/SIGINT."""
+    global _shutdown  # pylint: disable=global-statement  # tests read/write _mod._shutdown
     logger.info("Received signal %s, shutting down gracefully...", signum)
     _shutdown = True
 
@@ -50,6 +56,7 @@ signal.signal(signal.SIGINT, _signal_handler)
 
 
 def _coerce_value(value, cql_type):
+    """Convert JSON strings to the Python type matching the Cassandra column type."""
     if value is None or cql_type is None:
         return value
     if isinstance(value, str):
@@ -180,7 +187,7 @@ def _table_columns(session, keyspace, table):
     try:
         rows = session.execute(query, (keyspace, table))
         columns = {row.column_name for row in rows}
-    except Exception as exc:
+    except Exception as exc:  # pylint: disable=broad-exception-caught  # any driver error -> fallback
         logger.warning(
             "Could not read columns for %s.%s: %s — falling back to message keys",
             keyspace,
@@ -198,6 +205,7 @@ def _table_columns(session, keyspace, table):
 
 
 def _connect_cassandra(contact_points, port, username="", password="", max_retries=5):
+    """Connect to Cassandra, retrying with backoff; re-raises after the last attempt."""
     auth_provider = None
     if username and password:
         auth_provider = PlainTextAuthProvider(username=username, password=password)
@@ -208,7 +216,7 @@ def _connect_cassandra(contact_points, port, username="", password="", max_retri
             session = cluster.connect()
             logger.info("Connected to Cassandra (attempt %d/%d)", attempt, max_retries)
             return cluster, session
-        except Exception:
+        except Exception:  # pylint: disable=broad-exception-caught  # retry boundary; re-raised on last try
             logger.warning(
                 "Cassandra connection failed (attempt %d/%d)",
                 attempt,
@@ -222,14 +230,8 @@ def _connect_cassandra(contact_points, port, username="", password="", max_retri
     raise RuntimeError("Failed to connect to Cassandra")
 
 
-def consume_and_store():
-    cluster, session = _connect_cassandra(
-        CASSANDRA_CONTACT_POINTS, CASSANDRA_PORT, CASSANDRA_USERNAME, CASSANDRA_PASSWORD
-    )
-
-    # Cache for prepared statements keyed by (keyspace, table, frozenset of column names)
-    prepared_cache = {}
-
+def _consumer_config():
+    """Build the Kafka consumer configuration, with SASL when credentials are set."""
     consumer_config = {
         "bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS,
         "group.id": KAFKA_CONSUMER_GROUP,
@@ -247,151 +249,194 @@ def consume_and_store():
                 "sasl.password": KAFKA_PASSWORD,
             }
         )
+    return consumer_config
 
-    consumer = Consumer(consumer_config)
+
+def _skip_kafka_error(msg, state):
+    """Decide what to do with a Kafka error message.
+
+    Returns True when the message is benign and should be skipped; raises
+    KafkaException for real errors. `state` remembers the "no topics yet" notice.
+    """
+    err_code = msg.error().code()
+    if err_code == KafkaError._PARTITION_EOF:  # pylint: disable=protected-access
+        return True
+    # On a fresh install no topics match TOPIC_PATTERN yet; broker
+    # responds with UNKNOWN_TOPIC_OR_PART on every poll until the
+    # first producer publishes. Treat it as benign — log once,
+    # then keep polling. Topics auto-create when MQTT/CoAP/REST
+    # produces a message and the regex subscription picks them up.
+    if err_code == KafkaError.UNKNOWN_TOPIC_OR_PART:
+        if not state["logged_no_topics"]:
+            logger.info(
+                "No Kafka topics match %s yet — waiting for first producer",
+                TOPIC_PATTERN,
+            )
+            state["logged_no_topics"] = True
+        time.sleep(5)
+        return True
+    raise KafkaException(msg.error())
+
+
+def _parse_topic(topic):
+    """Return (keyspace, table) for an org.project.collection topic, or None to skip it."""
+    parts = topic.split(".")
+    if len(parts) != 3:
+        logger.warning("Skipping message from unexpected topic format: %s", topic)
+        return None
+
+    org, project, collection = parts
+    try:
+        return _validate_identifier(org), _validate_identifier(f"{project}_{collection}")
+    except ValueError as exc:
+        logger.warning("Skipping message — invalid identifiers in topic %s: %s", topic, exc)
+        return None
+
+
+def _message_columns(session, msg, keyspace_name, table_name):
+    """Decode a Kafka message into row data restricted to the table's real columns.
+
+    Returns None when no message key matches a column of the table.
+    """
+    raw_data = json.loads(msg.value().decode("utf-8"))
+    flattened_keys = list(_flatten_message(raw_data))
+    # Only a real Kafka key overrides the payload's primary key field
+    kafka_key = msg.key().decode("utf-8") if msg.key() is not None else None
+    message_data = _normalize_message(raw_data, kafka_key)
+
+    table_columns = _table_columns(session, keyspace_name, table_name)
+    if table_columns is None:
+        return message_data
+
+    candidate_keys = list(dict.fromkeys(flattened_keys + list(message_data)))
+    skipped = [name for name in candidate_keys if name not in table_columns]
+    message_data = {name: value for name, value in message_data.items() if name in table_columns}
+    if not message_data:
+        logger.warning(
+            "Skipping message — no columns of %s.%s match topic %s keys: %s",
+            keyspace_name,
+            table_name,
+            msg.topic(),
+            skipped,
+        )
+        return None
+    return message_data
+
+
+def _ensure_prepared(session, prepared_cache, col_key, columns):
+    """Prepare (and cache) the INSERT for col_key; return False on a schema mismatch."""
+    if col_key in prepared_cache:
+        return True
+
+    keyspace_name, table_name = col_key[0], col_key[1]
+    col_str = ", ".join(_quote(col) for col in columns)
+    placeholders = ", ".join(["?"] * len(columns))
+    query = (
+        f"INSERT INTO {_quote(keyspace_name)}.{_quote(table_name)} "
+        f"({col_str}) VALUES ({placeholders})"
+    )
+    try:
+        prepared_cache[col_key] = session.prepare(query)
+    except InvalidRequest as exc:
+        logger.warning(
+            "Skipping message — schema mismatch for %s.%s: %s",
+            keyspace_name,
+            table_name,
+            exc,
+        )
+        return False
+    logger.info(
+        "Prepared new statement for %s.%s columns: %s",
+        keyspace_name,
+        table_name,
+        columns,
+    )
+    return True
+
+
+def _write_row(session, prepared_cache, col_key, message_data):
+    """Insert one row. Bad rows are logged and skipped; Cassandra outages are re-raised."""
+    keyspace_name, table_name = col_key[0], col_key[1]
+    columns = sorted(message_data)
+    prepared = prepared_cache[col_key]
+    type_map = {meta[2]: meta[3] for meta in (prepared.column_metadata or [])}
+    values = [_coerce_value(message_data[col], type_map.get(col)) for col in columns]
+    try:
+        session.execute(prepared, values)
+    except TypeError as exc:
+        logger.warning(
+            "Skipping message — type coercion failed for %s.%s: %s",
+            keyspace_name,
+            table_name,
+            exc,
+        )
+    except InvalidRequest as exc:
+        # Bad row (e.g. null key): committing avoids a crash loop on this message
+        prepared_cache.pop(col_key, None)
+        _table_columns_cache.pop((keyspace_name, table_name), None)
+        logger.warning(
+            "Skipping message — invalid request for %s.%s: %s",
+            keyspace_name,
+            table_name,
+            exc,
+        )
+    except NoHostAvailable:
+        prepared_cache.pop(col_key, None)
+        _table_columns_cache.pop((keyspace_name, table_name), None)
+        # Raises if Cassandra is down, so the message stays uncommitted
+        table_exists = session.execute(
+            "SELECT table_name FROM system_schema.tables WHERE keyspace_name=%s AND table_name=%s",
+            (keyspace_name, table_name),
+        ).one()
+        if table_exists:
+            raise
+        logger.warning("Skipping message: table %s.%s was deleted", keyspace_name, table_name)
+
+
+def _store_message(session, prepared_cache, msg):
+    """Write one Kafka message to Cassandra (or skip it with a warning)."""
+    target = _parse_topic(msg.topic())
+    if target is None:
+        return
+    keyspace_name, table_name = target
+
+    message_data = _message_columns(session, msg, keyspace_name, table_name)
+    if message_data is None:
+        return
+
+    # Sorted so the cached statement and the bound values share one column order
+    columns = sorted(message_data)
+    col_key = (keyspace_name, table_name, frozenset(columns))
+    if _ensure_prepared(session, prepared_cache, col_key, columns):
+        _write_row(session, prepared_cache, col_key, message_data)
+
+
+def consume_and_store():
+    """Consume all matching topics and store each message, committing after the write."""
+    cluster, session = _connect_cassandra(
+        CASSANDRA_CONTACT_POINTS, CASSANDRA_PORT, CASSANDRA_USERNAME, CASSANDRA_PASSWORD
+    )
+
+    # Cache for prepared statements keyed by (keyspace, table, frozenset of column names)
+    prepared_cache = {}
+
+    consumer = Consumer(_consumer_config())
 
     consumer.subscribe([TOPIC_PATTERN])
     logger.info("Subscribed to topic pattern: %s", TOPIC_PATTERN)
 
-    _logged_no_topics = False
+    error_state = {"logged_no_topics": False}
 
     try:
         while not _shutdown:
             msg = consumer.poll(1.0)
             if msg is None:
                 continue
-            if msg.error():
-                err_code = msg.error().code()
-                if err_code == KafkaError._PARTITION_EOF:
-                    continue
-                # On a fresh install no topics match TOPIC_PATTERN yet; broker
-                # responds with UNKNOWN_TOPIC_OR_PART on every poll until the
-                # first producer publishes. Treat it as benign — log once,
-                # then keep polling. Topics auto-create when MQTT/CoAP/REST
-                # produces a message and the regex subscription picks them up.
-                if err_code == KafkaError.UNKNOWN_TOPIC_OR_PART:
-                    if not _logged_no_topics:
-                        logger.info(
-                            "No Kafka topics match %s yet — waiting for first producer",
-                            TOPIC_PATTERN,
-                        )
-                        _logged_no_topics = True
-                    time.sleep(5)
-                    continue
-                raise KafkaException(msg.error())
-
-            topic = msg.topic()
-            parts = topic.split(".")
-            if len(parts) != 3:
-                logger.warning("Skipping message from unexpected topic format: %s", topic)
-                consumer.commit(message=msg, asynchronous=False)
+            if msg.error() and _skip_kafka_error(msg, error_state):
                 continue
 
-            org, project, collection = parts
-            try:
-                keyspace_name = _validate_identifier(org)
-                table_name = _validate_identifier(f"{project}_{collection}")
-            except ValueError as exc:
-                logger.warning("Skipping message — invalid identifiers in topic %s: %s", topic, exc)
-                consumer.commit(message=msg, asynchronous=False)
-                continue
-
-            raw_data = json.loads(msg.value().decode("utf-8"))
-            flattened_keys = list(_flatten_message(raw_data))
-            # Only a real Kafka key overrides the payload's primary key field
-            kafka_key = msg.key().decode("utf-8") if msg.key() is not None else None
-            message_data = _normalize_message(raw_data, kafka_key)
-
-            table_columns = _table_columns(session, keyspace_name, table_name)
-            if table_columns is not None:
-                candidate_keys = list(dict.fromkeys(flattened_keys + list(message_data)))
-                skipped = [name for name in candidate_keys if name not in table_columns]
-                message_data = {
-                    name: value for name, value in message_data.items() if name in table_columns
-                }
-                if not message_data:
-                    logger.warning(
-                        "Skipping message — no columns of %s.%s match topic %s keys: %s",
-                        keyspace_name,
-                        table_name,
-                        topic,
-                        skipped,
-                    )
-                    consumer.commit(message=msg, asynchronous=False)
-                    continue
-
-            # Sorted so the cached statement and the bound values share one column order
-            columns = sorted(message_data)
-            col_key = (keyspace_name, table_name, frozenset(columns))
-            if col_key not in prepared_cache:
-                col_str = ", ".join(_quote(col) for col in columns)
-                placeholders = ", ".join(["?"] * len(columns))
-                query = (
-                    f"INSERT INTO {_quote(keyspace_name)}.{_quote(table_name)} "
-                    f"({col_str}) VALUES ({placeholders})"
-                )
-                try:
-                    prepared_cache[col_key] = session.prepare(query)
-                except InvalidRequest as exc:
-                    logger.warning(
-                        "Skipping message — schema mismatch for %s.%s: %s",
-                        keyspace_name,
-                        table_name,
-                        exc,
-                    )
-                    consumer.commit(message=msg, asynchronous=False)
-                    continue
-                logger.info(
-                    "Prepared new statement for %s.%s columns: %s",
-                    keyspace_name,
-                    table_name,
-                    columns,
-                )
-
-            prepared = prepared_cache[col_key]
-            type_map = {meta[2]: meta[3] for meta in (prepared.column_metadata or [])}
-            values = [_coerce_value(message_data[col], type_map.get(col)) for col in columns]
-            try:
-                session.execute(prepared, values)
-            except TypeError as exc:
-                logger.warning(
-                    "Skipping message — type coercion failed for %s.%s: %s",
-                    keyspace_name,
-                    table_name,
-                    exc,
-                )
-                consumer.commit(message=msg, asynchronous=False)
-                continue
-            except InvalidRequest as exc:
-                # Bad row (e.g. null key): committing avoids a crash loop on this message
-                prepared_cache.pop(col_key, None)
-                _table_columns_cache.pop((keyspace_name, table_name), None)
-                logger.warning(
-                    "Skipping message — invalid request for %s.%s: %s",
-                    keyspace_name,
-                    table_name,
-                    exc,
-                )
-                consumer.commit(message=msg, asynchronous=False)
-                continue
-            except NoHostAvailable:
-                prepared_cache.pop(col_key, None)
-                _table_columns_cache.pop((keyspace_name, table_name), None)
-                # Raises if Cassandra is down, so the message stays uncommitted
-                table_exists = session.execute(
-                    "SELECT table_name FROM system_schema.tables "
-                    "WHERE keyspace_name=%s AND table_name=%s",
-                    (keyspace_name, table_name),
-                ).one()
-                if table_exists:
-                    raise
-                logger.warning(
-                    "Skipping message: table %s.%s was deleted", keyspace_name, table_name
-                )
-                consumer.commit(message=msg, asynchronous=False)
-                continue
-
-            # Commit offset after successful write
+            _store_message(session, prepared_cache, msg)
+            # Commit after a successful write; skipped (unwritable) messages are committed too
             consumer.commit(message=msg, asynchronous=False)
 
     except KeyboardInterrupt:

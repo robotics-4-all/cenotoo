@@ -1,3 +1,6 @@
+"""Tests for the mqtt-bridge service (Mosquitto -> Kafka envelope bridge)."""
+# pylint: disable=protected-access,missing-function-docstring,missing-class-docstring,duplicate-code
+
 import importlib.util
 import json
 import os

@@ -10,6 +10,8 @@ lands in a single window and the expected average is exact. Residual risk: a
 burst straddling a minute boundary splits across two windows — the burst is a
 single produce call (milliseconds), so this is negligible.
 """
+# SDK imports are deferred so test collection works without the SDK installed.
+# pylint: disable=import-outside-toplevel,missing-function-docstring,too-many-locals
 
 import contextlib
 from datetime import datetime, timedelta, timezone

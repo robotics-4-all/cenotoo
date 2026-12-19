@@ -1,4 +1,6 @@
 """E2E: users lifecycle + negative/error cases."""
+# SDK imports are deferred so test collection works without the SDK installed.
+# pylint: disable=import-outside-toplevel,missing-function-docstring
 
 import uuid
 

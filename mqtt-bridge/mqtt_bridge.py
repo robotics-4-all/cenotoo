@@ -1,3 +1,5 @@
+"""MQTT→Kafka bridge: subscribes to all broker topics and forwards messages to Kafka."""
+
 import json
 import logging
 import os
@@ -27,14 +29,15 @@ KAFKA_PASSWORD = os.getenv("KAFKA_PASSWORD", "")
 KAFKA_SASL_MECHANISM = os.getenv("KAFKA_SASL_MECHANISM", "PLAIN")
 KAFKA_SECURITY_PROTOCOL = os.getenv("KAFKA_SECURITY_PROTOCOL", "SASL_PLAINTEXT")
 
-_shutdown = False
+_shutdown = False  # pylint: disable=invalid-name  # mutable flag; tests set it directly
 QUEUE_MAX = int(os.getenv("MQTT_QUEUE_MAX", "10000"))
 QUEUE_PUT_TIMEOUT = 5.0
 _message_queue = queue.Queue(maxsize=QUEUE_MAX)
 
 
-def _signal_handler(signum, frame):
-    global _shutdown
+def _signal_handler(signum, _frame):
+    """Request a graceful shutdown on SIGTERM/SIGINT."""
+    global _shutdown  # pylint: disable=global-statement  # tests read _mod._shutdown
     logger.info("Received signal %s, shutting down gracefully...", signum)
     _shutdown = True
 
@@ -44,6 +47,7 @@ signal.signal(signal.SIGINT, _signal_handler)
 
 
 def _build_kafka_topic(mqtt_topic):
+    """Map org/project/collection to org.project.collection, or None if malformed."""
     parts = mqtt_topic.split("/")
     if len(parts) != 3 or any(not p for p in parts):
         return None
@@ -51,6 +55,7 @@ def _build_kafka_topic(mqtt_topic):
 
 
 def _build_envelope(mqtt_topic, raw_payload, client_id):
+    """Wrap a raw MQTT payload (JSON, text or hex) in the Kafka message envelope."""
     try:
         payload = json.loads(raw_payload.decode("utf-8"))
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -67,7 +72,8 @@ def _build_envelope(mqtt_topic, raw_payload, client_id):
     }
 
 
-def on_connect(client, userdata, flags, rc):
+def on_connect(client, _userdata, _flags, rc):
+    """Subscribe to every topic once connected to the broker."""
     if rc == 0:
         logger.info("Connected to MQTT broker at %s:%s", MQTT_BROKER_HOST, MQTT_BROKER_PORT)
         client.subscribe("#", qos=1)
@@ -76,14 +82,16 @@ def on_connect(client, userdata, flags, rc):
         logger.error("Failed to connect to MQTT broker, return code: %s", rc)
 
 
-def on_disconnect(client, userdata, rc):
+def on_disconnect(_client, _userdata, rc):
+    """Log broker disconnects (paho reconnects automatically)."""
     if rc != 0:
         logger.warning("Unexpected MQTT disconnect, rc=%s", rc)
     else:
         logger.info("Disconnected from MQTT broker")
 
 
-def on_message(client, userdata, msg):
+def on_message(_client, _userdata, msg):
+    """Convert an MQTT message to an envelope and enqueue it for the Kafka producer."""
     kafka_topic = _build_kafka_topic(msg.topic)
     if kafka_topic is None:
         logger.warning("Skipping invalid MQTT topic (expected exactly 3 segments): %s", msg.topic)
@@ -101,11 +109,13 @@ def on_message(client, userdata, msg):
 
 
 def _on_delivery(err, msg):
+    """Log Kafka delivery failures reported asynchronously by the producer."""
     if err is not None:
         logger.error("Kafka delivery failed for topic %s: %s", msg.topic(), err)
 
 
 def _run_producer(producer):
+    """Drain the message queue into Kafka until shutdown and the queue is empty."""
     while not _shutdown or not _message_queue.empty():
         try:
             kafka_topic, value = _message_queue.get(timeout=1.0)
@@ -121,13 +131,14 @@ def _run_producer(producer):
                     logger.warning("Kafka producer buffer full, retrying topic %s", kafka_topic)
                     producer.poll(1)
             producer.poll(0)
-        except Exception:
+        except Exception:  # pylint: disable=broad-exception-caught  # keep the producer thread alive
             logger.exception("Kafka produce error on topic %s", kafka_topic)
         finally:
             _message_queue.task_done()
 
 
 def _build_producer():
+    """Create the idempotent Kafka producer, with SASL when credentials are set."""
     config = {"bootstrap.servers": KAFKA_BOOTSTRAP_SERVERS, "enable.idempotence": True}
     if KAFKA_USERNAME and KAFKA_PASSWORD:
         config.update(
@@ -142,6 +153,7 @@ def _build_producer():
 
 
 def main():
+    """Run the MQTT→Kafka bridge until a shutdown signal, then drain and flush."""
     producer = _build_producer()
     producer_thread = threading.Thread(target=_run_producer, args=(producer,), daemon=True)
     producer_thread.start()
@@ -165,7 +177,7 @@ def main():
         while not _shutdown:
             time.sleep(0.5)
 
-    except Exception:
+    except Exception:  # pylint: disable=broad-exception-caught  # top-level boundary: log, then clean up
         logger.exception("Fatal error in MQTT bridge")
     finally:
         logger.info("Stopping MQTT loop...")

@@ -33,6 +33,7 @@ Run:
     python examples/mqtt/01_basic_publish.py
 """
 
+# pylint: disable=invalid-name  # module name starts with a digit (ordered example)
 from __future__ import annotations
 
 import json
@@ -69,23 +70,27 @@ PAYLOAD = {
 # ---------------------------------------------------------------------------
 # MQTT callbacks (paho-mqtt v2 API)
 # ---------------------------------------------------------------------------
-def on_connect(client, userdata, flags, reason_code, properties=None):
+def on_connect(_client, _userdata, _flags, reason_code, _properties=None):
+    """Report the outcome of the broker CONNACK."""
     if reason_code == 0:
         print(f"[MQTT] Connected to {MQTT_HOST}:{MQTT_PORT}")
     else:
         print(f"[MQTT] Connection failed — reason_code={reason_code}")
 
 
-def on_publish(client, userdata, mid, reason_code=None, properties=None):
+def on_publish(_client, _userdata, mid, _reason_code=None, _properties=None):
+    """Log the message id acknowledged by the broker."""
     print(f"[MQTT] Publish acknowledged (mid={mid})")
 
 
-def on_disconnect(client, userdata, flags, reason_code, properties=None):
+def on_disconnect(_client, _userdata, _flags, reason_code, _properties=None):
+    """Warn when the connection drops unexpectedly."""
     if reason_code != 0:
         print(f"[MQTT] Unexpected disconnect — reason_code={reason_code}")
 
 
 def main() -> None:
+    """Connect, publish one JSON payload with QoS 1, then disconnect."""
     client = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
         client_id=f"cenotoo-example-pub-{uuid.uuid4().hex[:6]}",

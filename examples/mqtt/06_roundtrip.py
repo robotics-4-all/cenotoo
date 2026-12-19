@@ -37,6 +37,7 @@ Run:
     python examples/mqtt/06_roundtrip.py --skip-kafka  # REST only
 """
 
+# pylint: disable=invalid-name,duplicate-code  # digit-prefixed name; standalone examples
 from __future__ import annotations
 
 import argparse
@@ -79,6 +80,7 @@ KAFKA_TOPIC = f"{ORG}.{PROJECT_NAME}.{COLLECTION}"
 # Helpers
 # ---------------------------------------------------------------------------
 def mqtt_publish(payload: dict, timeout: float = 5.0) -> bool:
+    """Publish the payload with QoS 1 and return True once PUBACK is received."""
     client = mqtt.Client(
         callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
         client_id=f"roundtrip-pub-{uuid.uuid4().hex[:6]}",
@@ -91,12 +93,12 @@ def mqtt_publish(payload: dict, timeout: float = 5.0) -> bool:
     done = threading.Event()
     result_holder: dict = {"ok": False}
 
-    def on_connect(cli, userdata, flags, rc, properties=None):
+    def on_connect(_cli, _userdata, _flags, rc, _properties=None):
         if rc != 0:
             print(f"[MQTT] Connect failed rc={rc}")
             done.set()
 
-    def on_publish(cli, userdata, mid, reason_code=None, properties=None):
+    def on_publish(_cli, _userdata, _mid, _reason_code=None, _properties=None):
         result_holder["ok"] = True
         done.set()
 
@@ -146,7 +148,7 @@ def kafka_wait_for_marker(marker: str, timeout: float = 15.0) -> dict | None:
                 continue
             if msg.error():
                 if msg.error().code() in (
-                    KafkaError._PARTITION_EOF,
+                    KafkaError._PARTITION_EOF,  # pylint: disable=protected-access
                     KafkaError.UNKNOWN_TOPIC_OR_PART,
                 ):
                     continue
@@ -154,7 +156,7 @@ def kafka_wait_for_marker(marker: str, timeout: float = 15.0) -> dict | None:
                 continue
             try:
                 env = json.loads(msg.value().decode("utf-8"))
-            except Exception:
+            except (ValueError, AttributeError):
                 continue
             payload = env.get("payload", {})
             if isinstance(payload, dict) and payload.get("_roundtrip_marker") == marker:
@@ -166,6 +168,7 @@ def kafka_wait_for_marker(marker: str, timeout: float = 15.0) -> dict | None:
 
 
 def rest_login() -> str | None:
+    """Log in with CENOTOO_USER/PASS and return a bearer token, or None."""
     if not API_USER or not API_PASS:
         return None
     try:
@@ -176,9 +179,93 @@ def rest_login() -> str | None:
         )
         resp.raise_for_status()
         return resp.json()["access_token"]
-    except Exception as exc:
+    except (requests.RequestException, KeyError, ValueError) as exc:
         print(f"[REST] Login failed: {exc}")
         return None
+
+
+def _rest_auth_headers() -> dict | None:
+    """Resolve the auth header from credentials, or None when none are configured."""
+    token = rest_login()
+    if token:
+        return {"Authorization": f"Bearer {token}"}
+    if API_KEY:
+        return {"X-API-Key": API_KEY}
+    print("[REST] No credentials (CENOTOO_USER/PASS or CENOTOO_API_KEY) — skipping REST check")
+    print("       To verify via REST, set them and ensure project/collection exist.")
+    return None
+
+
+def _rest_resolve_ids(headers: dict) -> tuple[str, str] | None:
+    """Look up the project and collection ids; print a skip message and return None if absent."""
+    resp = requests.get(f"{API_URL}/projects", headers=headers, timeout=10)
+    resp.raise_for_status()
+    projects = resp.json()
+    project = next(
+        (
+            p
+            for p in projects
+            if p.get("project_name") == PROJECT_NAME or p.get("name") == PROJECT_NAME
+        ),
+        None,
+    )
+    if not project:
+        print(f"[REST] Project '{PROJECT_NAME}' not found — skipping REST check")
+        return None
+    pid = project["id"]
+
+    resp = requests.get(f"{API_URL}/projects/{pid}/collections", headers=headers, timeout=10)
+    resp.raise_for_status()
+    collections = (
+        resp.json() if isinstance(resp.json(), list) else resp.json().get("collections", [])
+    )
+    # collections may be list of dicts
+    coll = next(
+        (
+            c
+            for c in collections
+            if c.get("name") == COLLECTION or c.get("collection_name") == COLLECTION
+        ),
+        None,
+    )
+    if not coll:
+        print(f"[REST] Collection '{COLLECTION}' not found in project {pid} — skipping REST check")
+        return None
+    return pid, coll.get("id") or coll.get("collection_id") or coll.get("name")
+
+
+def _rest_poll_for_marker(headers: dict, ids: tuple[str, str], marker: str, timeout: float) -> bool:
+    """Poll get_data until a row carrying the marker appears or the timeout expires."""
+    pid, cid = ids
+    print(
+        f"[REST] Polling GET /projects/{pid}/collections/{cid}/get_data for marker={marker!r} ..."
+    )
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        resp = requests.get(
+            f"{API_URL}/projects/{pid}/collections/{cid}/get_data",
+            headers=headers,
+            params={"limit": 20, "order": "desc"},
+            timeout=10,
+        )
+        if resp.status_code != 200:
+            print(f"[REST] get_data returned {resp.status_code}: {resp.text[:300]}")
+            time.sleep(2)
+            continue
+        body = resp.json()
+        rows = body if isinstance(body, list) else body.get("data", body.get("rows", []))
+        for row in rows:
+            # Cassandra flattens payload fields as top-level columns + envelope metadata
+            if (
+                row.get("_roundtrip_marker") == marker
+                or row.get("payload", {}).get("_roundtrip_marker") == marker
+            ):
+                print(f"[REST] ✓ Found row via get_data: {json.dumps(row, indent=2)[:800]}")
+                return True
+        time.sleep(2)
+
+    print(f"[REST] ✗ Marker not found after {timeout}s — data may still be propagating")
+    return False
 
 
 def rest_verify_via_get_data(marker: str, timeout: float = 20.0) -> bool:
@@ -187,98 +274,68 @@ def rest_verify_via_get_data(marker: str, timeout: float = 20.0) -> bool:
         print("[REST] CENOTOO_API_URL not set — skipping REST verification")
         return False
 
-    # Resolve auth header
-    headers: dict = {}
-    token = rest_login()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    elif API_KEY:
-        headers["X-API-Key"] = API_KEY
-    else:
-        print("[REST] No credentials (CENOTOO_USER/PASS or CENOTOO_API_KEY) — skipping REST check")
-        print("       To verify via REST, set them and ensure project/collection exist.")
+    headers = _rest_auth_headers()
+    if headers is None:
         return False
 
-    # Resolve project + collection IDs
     try:
-        # Find project
-        resp = requests.get(f"{API_URL}/projects", headers=headers, timeout=10)
-        resp.raise_for_status()
-        projects = resp.json()
-        project = next(
-            (
-                p
-                for p in projects
-                if p.get("project_name") == PROJECT_NAME or p.get("name") == PROJECT_NAME
-            ),
-            None,
-        )
-        if not project:
-            print(f"[REST] Project '{PROJECT_NAME}' not found — skipping REST check")
+        ids = _rest_resolve_ids(headers)
+        if ids is None:
             return False
-        pid = project["id"]
-
-        # Find collection
-        resp = requests.get(f"{API_URL}/projects/{pid}/collections", headers=headers, timeout=10)
-        resp.raise_for_status()
-        collections = (
-            resp.json() if isinstance(resp.json(), list) else resp.json().get("collections", [])
-        )
-        # collections may be list of dicts
-        coll = next(
-            (
-                c
-                for c in collections
-                if c.get("name") == COLLECTION or c.get("collection_name") == COLLECTION
-            ),
-            None,
-        )
-        if not coll:
-            print(
-                f"[REST] Collection '{COLLECTION}' not found in project {pid} — skipping REST check"
-            )
-            return False
-        cid = coll.get("id") or coll.get("collection_id") or coll.get("name")
-
-        print(
-            f"[REST] Polling GET /projects/{pid}/collections/{cid}/get_data for marker={marker!r} ..."
-        )
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            resp = requests.get(
-                f"{API_URL}/projects/{pid}/collections/{cid}/get_data",
-                headers=headers,
-                params={"limit": 20, "order": "desc"},
-                timeout=10,
-            )
-            if resp.status_code != 200:
-                print(f"[REST] get_data returned {resp.status_code}: {resp.text[:300]}")
-                time.sleep(2)
-                continue
-            body = resp.json()
-            rows = body if isinstance(body, list) else body.get("data", body.get("rows", []))
-            for row in rows:
-                # Cassandra flattens payload fields as top-level columns + envelope metadata
-                if (
-                    row.get("_roundtrip_marker") == marker
-                    or row.get("payload", {}).get("_roundtrip_marker") == marker
-                ):
-                    print(f"[REST] ✓ Found row via get_data: {json.dumps(row, indent=2)[:800]}")
-                    return True
-            time.sleep(2)
-
-        print(f"[REST] ✗ Marker not found after {timeout}s — data may still be propagating")
-        return False
-
-    except Exception as exc:
+        return _rest_poll_for_marker(headers, ids, marker, timeout)
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+        # Best-effort verification step: any failure is reported, never raised.
         print(f"[REST] Verification error: {exc}")
         return False
+
+
+def _print_summary(ok: bool, kafka_ok: bool | None, rest_ok: bool | None) -> None:
+    """Print the per-stage results and exit non-zero on any failure."""
+    print("=" * 70)
+    print(" Summary:")
+    print(f"   Publish: {'✓' if ok else '✗'}")
+    if kafka_ok is not None:
+        print(f"   Kafka:   {'✓' if kafka_ok else '✗'}")
+    if rest_ok is not None:
+        print(f"   REST/Cassandra: {'✓' if rest_ok else '✗'}")
+    print("=" * 70)
+
+    if ok and (kafka_ok is not False) and (rest_ok is not False):
+        print(" Round-trip OK — MQTT ingestion pipeline is healthy.")
+    else:
+        print(" Round-trip had failures — check logs above.")
+        sys.exit(1)
+
+
+def _start_kafka_listener(marker: str, timeout: float) -> tuple[threading.Thread, dict]:
+    """Start the Kafka marker listener thread (must subscribe BEFORE publishing)."""
+    result: dict = {"envelope": None}
+
+    def _kafka_wait():
+        result["envelope"] = kafka_wait_for_marker(marker, timeout=timeout)
+
+    thread = threading.Thread(target=_kafka_wait, daemon=True)
+    thread.start()
+    time.sleep(2)  # let consumer join group
+    return thread, result
+
+
+def _join_kafka_listener(thread: threading.Thread, result: dict, timeout: float) -> bool:
+    """Wait for the listener thread and report whether the envelope was seen."""
+    thread.join(timeout=timeout + 5)
+    env = result["envelope"]
+    if env:
+        print(f"[KAFKA] ✓ Verified — envelope payload: {json.dumps(env.get('payload'), indent=2)}")
+        return True
+    print(f"[KAFKA] ✗ Not seen on Kafka within {timeout}s")
+    return False
 
 
 # ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 def main() -> None:
+    """Publish a marker message and verify it via Kafka and REST."""
     parser = argparse.ArgumentParser(description="MQTT round-trip verification")
     parser.add_argument("--skip-kafka", action="store_true", help="Skip Kafka verification")
     parser.add_argument("--skip-rest", action="store_true", help="Skip REST/Cassandra verification")
@@ -307,16 +364,9 @@ def main() -> None:
     print("-" * 70)
 
     # For Kafka verification we must subscribe BEFORE publishing (latest offset)
-    kafka_thread_result: dict = {"envelope": None}
-    kafka_thread = None
+    kafka_listener = None
     if not args.skip_kafka:
-
-        def _kafka_wait():
-            kafka_thread_result["envelope"] = kafka_wait_for_marker(marker, timeout=args.timeout)
-
-        kafka_thread = threading.Thread(target=_kafka_wait, daemon=True)
-        kafka_thread.start()
-        time.sleep(2)  # let consumer join group
+        kafka_listener = _start_kafka_listener(marker, args.timeout)
 
     # Publish
     print(f"[MQTT] Publishing to {MQTT_TOPIC} ...")
@@ -328,17 +378,8 @@ def main() -> None:
 
     # Wait for Kafka
     kafka_ok = None
-    if kafka_thread is not None:
-        kafka_thread.join(timeout=args.timeout + 5)
-        env = kafka_thread_result["envelope"]
-        if env:
-            print(
-                f"[KAFKA] ✓ Verified — envelope payload: {json.dumps(env.get('payload'), indent=2)}"
-            )
-            kafka_ok = True
-        else:
-            print(f"[KAFKA] ✗ Not seen on Kafka within {args.timeout}s")
-            kafka_ok = False
+    if kafka_listener is not None:
+        kafka_ok = _join_kafka_listener(*kafka_listener, args.timeout)
 
     # Verify via REST (polls Cassandra)
     rest_ok = None
@@ -348,21 +389,7 @@ def main() -> None:
         time.sleep(2)
         rest_ok = rest_verify_via_get_data(marker, timeout=args.timeout)
 
-    # Summary
-    print("=" * 70)
-    print(" Summary:")
-    print(f"   Publish: {'✓' if ok else '✗'}")
-    if kafka_ok is not None:
-        print(f"   Kafka:   {'✓' if kafka_ok else '✗'}")
-    if rest_ok is not None:
-        print(f"   REST/Cassandra: {'✓' if rest_ok else '✗'}")
-    print("=" * 70)
-
-    if ok and (kafka_ok is not False) and (rest_ok is not False):
-        print(" Round-trip OK — MQTT ingestion pipeline is healthy.")
-    else:
-        print(" Round-trip had failures — check logs above.")
-        sys.exit(1)
+    _print_summary(ok, kafka_ok, rest_ok)
 
 
 if __name__ == "__main__":
