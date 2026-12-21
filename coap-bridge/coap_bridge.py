@@ -87,31 +87,64 @@ def _query_one(sql, params, cursor_factory=None):
     return _fetch_one(sql, params, cursor_factory)
 
 
+def _resolve_project(org_segment, project_segment, collection_segment):
+    """Return the id of the project owning this org/project/collection path, or None."""
+    row = _query_one(
+        "SELECT p.id FROM project p "
+        "JOIN organization o ON o.id = p.organization_id "
+        "JOIN collection c ON c.project_id = p.id "
+        "WHERE o.organization_name=%s AND p.project_name=%s AND c.collection_name=%s "
+        "LIMIT 1",
+        (org_segment, project_segment, collection_segment),
+    )
+    return None if row is None else row[0]
+
+
+def _lookup_key(hashed, project_id):
+    """Return the key authorized for this project (live, granted), or None."""
+    return _query_one(
+        "SELECT key_id, key_type, scope FROM cenotoo_key_authorize(%s, %s)",
+        (hashed, project_id),
+        psycopg2.extras.NamedTupleCursor,
+    )
+
+
+def _touch_key(key_id):
+    """Record key usage, at most once a minute per key; failures never affect auth."""
+    try:
+        with _pg_conn.cursor() as cur:
+            cur.execute(
+                "UPDATE api_keys SET last_used_at = now() WHERE id=%s "
+                "AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds')",
+                (key_id,),
+            )
+    except Exception as exc:  # pylint: disable=broad-exception-caught  # usage stamp is best-effort
+        logger.warning("PostgreSQL error (last_used_at update): %s", exc)
+
+
 def _authenticate(raw_key, org_segment, project_segment, collection_segment):
     """Validate API key and ACL. Returns project_id string on success, None on failure.
 
-    One query resolves org, project and collection from the API key and requires all
-    URI segments to match registered names, so any org's devices can use the bridge
-    with a valid write/master key for an existing collection.
+    The URI segments must name an existing collection; its project is then checked
+    with cenotoo_key_authorize, which accepts legacy project keys and scoped keys
+    granted on the project or its organization. Only write/master keys may publish.
     """
+    if not raw_key:
+        return None
     try:
-        row = _query_one(
-            "SELECT k.project_id, k.key_type FROM api_keys k "
-            "JOIN project p ON p.id = k.project_id "
-            "JOIN organization o ON o.id = p.organization_id "
-            "JOIN collection c ON c.project_id = p.id "
-            "WHERE k.api_key=%s AND o.organization_name=%s AND p.project_name=%s "
-            "AND c.collection_name=%s LIMIT 1",
-            (_hash_key(raw_key), org_segment, project_segment, collection_segment),
-            psycopg2.extras.NamedTupleCursor,
-        )
+        project_id = _resolve_project(org_segment, project_segment, collection_segment)
+        if project_id is None:
+            logger.debug("CoAP auth denied: no collection for the given path")
+            return None
+        row = _lookup_key(_hash_key(raw_key), project_id)
     except Exception as exc:  # pylint: disable=broad-exception-caught  # any DB failure denies auth
         logger.error("PostgreSQL error (auth lookup): %s", exc)
         return None
     if row is None or row.key_type not in ("write", "master"):
-        logger.debug("CoAP auth denied: no valid key/collection for the given path")
+        logger.debug("CoAP auth denied: no valid key for project %s", project_id)
         return None
-    return str(row.project_id)
+    _touch_key(row.key_id)
+    return str(project_id)
 
 
 # ── Kafka producer ─────────────────────────────────────────────────────────────
