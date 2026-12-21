@@ -70,16 +70,29 @@ def _query_one(sql, params, cursor_factory=None):
 
 
 def _lookup_key(hashed, project_id):
-    """Return the api_keys row for this key and project, or None (also on DB errors)."""
+    """Return the key authorized for this project (live, granted), or None (also on DB errors)."""
     try:
         return _query_one(
-            "SELECT key_type FROM api_keys WHERE api_key=%s AND project_id=%s LIMIT 1",
+            "SELECT key_id, key_type, scope FROM cenotoo_key_authorize(%s, %s)",
             (hashed, project_id),
             psycopg2.extras.NamedTupleCursor,
         )
     except Exception as e:  # pylint: disable=broad-exception-caught  # any DB failure denies auth
         logger.error("PostgreSQL error (key lookup): %s", e)
         return None
+
+
+def _touch_key(key_id):
+    """Record key usage, at most once a minute per key; failures never affect auth."""
+    try:
+        with _conn.cursor() as cur:
+            cur.execute(
+                "UPDATE api_keys SET last_used_at = now() WHERE id=%s "
+                "AND (last_used_at IS NULL OR last_used_at < now() - interval '60 seconds')",
+                (key_id,),
+            )
+    except Exception as e:  # pylint: disable=broad-exception-caught  # usage stamp is best-effort
+        logger.warning("PostgreSQL error (last_used_at update): %s", e)
 
 
 def _topic_belongs_to_project(project_id, org_name, project_name, collection_name):
@@ -132,12 +145,17 @@ def auth_user():
         logger.debug("MQTT auth denied: username is not a UUID: %s", username)
         return {}, 403
 
+    if not password:
+        logger.info("MQTT auth denied: empty password for project %s", project_id)
+        return {}, 403
+
     row = _lookup_key(_hash_key(password), project_id)
     if row is None or row.key_type not in ("write", "master"):
         logger.info("MQTT auth denied: no valid key for project %s", project_id)
         return {}, 403
 
-    logger.info("MQTT auth allowed: project %s", project_id)
+    _touch_key(row.key_id)
+    logger.info("MQTT auth allowed: project %s (%s key)", project_id, row.scope)
     return {}, 200
 
 
