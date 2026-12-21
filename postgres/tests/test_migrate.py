@@ -9,6 +9,7 @@ from pathlib import Path
 POSTGRES_DIR = Path(__file__).resolve().parents[1]
 MIGRATE_PY = POSTGRES_DIR / "migrate.py"
 INIT_SQL = POSTGRES_DIR / "init.sql"
+MIGRATION_VERSIONS = sorted(path.stem for path in (POSTGRES_DIR / "migrations").glob("*.sql"))
 
 BASELINE_TABLES = {
     "organization",
@@ -45,7 +46,7 @@ def test_empty_database_gets_baseline(migrate, query):
     result = migrate()
 
     assert result.returncode == 0, result.stderr
-    assert applied_versions(query) == ["0001_baseline"]
+    assert applied_versions(query) == MIGRATION_VERSIONS
     assert public_tables(query) >= BASELINE_TABLES
 
 
@@ -73,7 +74,7 @@ def test_legacy_database_missing_user_projects_is_repaired(migrate, query, run_s
 
     assert result.returncode == 0, result.stderr
     assert "user_projects" in public_tables(query)
-    assert applied_versions(query) == ["0001_baseline"]
+    assert applied_versions(query) == MIGRATION_VERSIONS
     assert query("SELECT project_name FROM project") == [("p1",)]
 
 
@@ -92,7 +93,7 @@ def test_checksum_mismatch_on_applied_file_exits_2(migrate, migrations_copy, que
 
 
 def test_concurrent_runs_apply_each_migration_once(migrate_env, migrations_copy, query):
-    (migrations_copy / "0002_slow.sql").write_text(
+    (migrations_copy / "9999_slow.sql").write_text(
         "SELECT pg_sleep(2);\nCREATE TABLE slow_marker (id INT);\n"
     )
     cmd = [sys.executable, str(MIGRATE_PY), "--dir", str(migrations_copy)]
@@ -106,9 +107,9 @@ def test_concurrent_runs_apply_each_migration_once(migrate_env, migrations_copy,
     outputs = [run.communicate(timeout=120) for run in runs]
 
     assert [run.returncode for run in runs] == [0, 0], outputs
-    assert applied_versions(query) == ["0001_baseline", "0002_slow"]
+    assert applied_versions(query) == [*MIGRATION_VERSIONS, "9999_slow"]
     stdouts = [stdout for stdout, _ in outputs]
-    assert sum("applied 0002_slow" in out for out in stdouts) == 1, stdouts
+    assert sum("applied 9999_slow" in out for out in stdouts) == 1, stdouts
     assert sum("0 pending" in out for out in stdouts) == 1, stdouts
 
 
@@ -129,10 +130,10 @@ def test_database_initialised_by_init_sql_is_recorded_then_upgraded(
     migrate, migrations_copy, query, run_sql
 ):
     run_sql(INIT_SQL.read_text())
-    (migrations_copy / "0002_next.sql").write_text("CREATE TABLE next_marker (id INT);\n")
+    (migrations_copy / "9999_next.sql").write_text("CREATE TABLE next_marker (id INT);\n")
 
     result = migrate(migrations_dir=migrations_copy)
 
     assert result.returncode == 0, result.stderr
-    assert applied_versions(query) == ["0001_baseline", "0002_next"]
+    assert applied_versions(query) == [*MIGRATION_VERSIONS, "9999_next"]
     assert "next_marker" in public_tables(query)

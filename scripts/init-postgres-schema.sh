@@ -138,6 +138,9 @@ EXPECTED=(
     "device_shadow"
     "rules"
     "schema_migrations"
+    "api_key_organizations"
+    "api_key_projects"
+    "api_key_audit"
 )
 
 for tbl in "${EXPECTED[@]}"; do
