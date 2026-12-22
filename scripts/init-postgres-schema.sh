@@ -2,8 +2,9 @@
 # =============================================================================
 # init-postgres-schema.sh — Initialize PostgreSQL schema and seed initial data
 # =============================================================================
-# Applies postgres/init.sql to the running cenotoo-postgres pod and seeds
-# the initial organization and admin user.
+# Applies the idempotent postgres/init.sql directly with psql inside the
+# running cenotoo-postgres pod, then seeds the initial organization and
+# admin user.
 #
 # Safe to re-run — all SQL statements use IF NOT EXISTS / ON CONFLICT DO NOTHING.
 # The init.sql is also auto-applied on first pod boot via the
@@ -31,19 +32,19 @@ warn()  { printf '\033[1;33m[WARN]\033[0m  %s\n' "$*"; }
 fail()  { printf '\033[1;31m[FAIL]\033[0m  %s\n' "$*"; exit 1; }
 
 # ---------------------------------------------------------------------------
-# run_psql — pipe stdin to psql inside the postgres pod
-# ---------------------------------------------------------------------------
-run_psql() {
-    kubectl exec -i -n "$NAMESPACE" "$PG_POD" -- \
-        psql -U "$PG_USER" -d "$PG_DB" --no-password 2>&1
-}
-
-# ---------------------------------------------------------------------------
 # run_psql_cmd <sql> — run a single SQL command and return output
 # ---------------------------------------------------------------------------
 run_psql_cmd() {
     echo "$1" | kubectl exec -i -n "$NAMESPACE" "$PG_POD" -- \
         psql -U "$PG_USER" -d "$PG_DB" --no-password -t -A 2>/dev/null || echo ""
+}
+
+# ---------------------------------------------------------------------------
+# run_psql — pipe stdin to psql inside the postgres pod (stops on first error)
+# ---------------------------------------------------------------------------
+run_psql() {
+    kubectl exec -i -n "$NAMESPACE" "$PG_POD" -- \
+        psql -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" --no-password
 }
 
 # ---------------------------------------------------------------------------
@@ -87,8 +88,8 @@ ok "PostgreSQL is responsive"
 [ -f "$INIT_SQL" ] || fail "Schema file not found: $INIT_SQL"
 info "Applying schema from $INIT_SQL ..."
 
-run_psql < "$INIT_SQL"
-ok "Schema applied (11 tables)"
+run_psql < "$INIT_SQL" || fail "Schema apply failed: $INIT_SQL"
+ok "Schema applied"
 
 # ---------------------------------------------------------------------------
 # Verify all expected tables exist
@@ -106,6 +107,9 @@ EXPECTED=(
     "device"
     "device_shadow"
     "rules"
+    "api_key_organizations"
+    "api_key_projects"
+    "api_key_audit"
 )
 
 for tbl in "${EXPECTED[@]}"; do

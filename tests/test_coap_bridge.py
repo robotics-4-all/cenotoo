@@ -159,24 +159,26 @@ class TestAuthenticate:
     def teardown_method(self):
         _mod._pg_conn = None
 
-    def _key_row(self, project_id, key_type="write"):
-        row = MagicMock()
-        row.project_id = project_id
-        row.key_type = key_type
-        return row
+    def _auth_rows(self, project_id, key_type="write"):
+        """fetchone results for the path→project lookup, then cenotoo_key_authorize."""
+        key_row = MagicMock()
+        key_row.key_id = uuid.uuid4()
+        key_row.key_type = key_type
+        key_row.scope = "project"
+        return [(project_id,), key_row]
 
     def test_valid_write_key_returns_project_id(self):
         project_id = uuid.uuid4()
-        _mod._pg_conn = _make_pg_conn_coap([self._key_row(project_id, "write")])
+        _mod._pg_conn = _make_pg_conn_coap(self._auth_rows(project_id, "write"))
         assert _authenticate("rawkey", "myorg", "myproject", "coll") == str(project_id)
 
     def test_valid_master_key_returns_project_id(self):
         project_id = uuid.uuid4()
-        _mod._pg_conn = _make_pg_conn_coap([self._key_row(project_id, "master")])
+        _mod._pg_conn = _make_pg_conn_coap(self._auth_rows(project_id, "master"))
         assert _authenticate("rawkey", "myorg", "myproject", "coll") == str(project_id)
 
     def test_read_key_is_rejected(self):
-        _mod._pg_conn = _make_pg_conn_coap([self._key_row(uuid.uuid4(), "read")])
+        _mod._pg_conn = _make_pg_conn_coap(self._auth_rows(uuid.uuid4(), "read"))
         assert _authenticate("rawkey", "myorg", "myproject", "coll") is None
 
     def test_unknown_collection_or_key_returns_none(self):
@@ -203,7 +205,7 @@ class TestAuthenticate:
         project_id = uuid.uuid4()
         dead = MagicMock()
         dead.cursor.side_effect = psycopg2.OperationalError("server closed")
-        fresh = _make_pg_conn_coap([self._key_row(project_id)])
+        fresh = _make_pg_conn_coap(self._auth_rows(project_id))
         _mod._pg_conn = dead
 
         def fake_connect():

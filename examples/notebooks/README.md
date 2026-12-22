@@ -18,7 +18,11 @@ Cenotoo has two auth planes:
 | Data plane | `X-API-Key` scoped `read` / `write` / `master` | collections, ingest, query, statistics, stream, export, devices, shadow, rules |
 
 A project-scoped key cannot create a project or mint another key. Those stay in
-the dashboard. Everything the notebooks do is data-plane, so they never ask for a
+the dashboard.
+
+> **Who can create keys:** only superadmins. Org admins can no longer create
+> API keys, so ask a superadmin (Users, API Keys in the dashboard). Legacy keys
+> you already use keep working until someone revokes them. Everything the notebooks do is data-plane, so they never ask for a
 password.
 
 ## What you need

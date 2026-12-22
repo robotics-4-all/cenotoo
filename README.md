@@ -322,7 +322,8 @@ curl -N "$BASE/projects/$PROJECT/collections/<cid>/stream" \
 |----------|--------|---------------|-------------|
 | `/token` | `POST` | credentials | Obtain JWT access + refresh tokens |
 | `/projects` | `POST/GET` | JWT | Create and list projects |
-| `/projects/{pid}/keys` | `POST/GET` | JWT | Create and list scoped API keys |
+| `/projects/{pid}/keys` | `POST/GET` | superadmin JWT | Create (read/write) and list keys that reach the project |
+| `/api-keys` | `CRUD` | superadmin JWT | Scoped key management: grants, regenerate, revoke, convert, audit |
 | `/projects/{pid}/collections` | `POST/GET` | JWT | Create and list collections |
 | `/projects/{pid}/collections/{cid}/send_data` | `POST` | `write` | Ingest single or batch records |
 | `/projects/{pid}/collections/{cid}/get_data` | `GET` | `read` | Query with filters, pagination, time range |
