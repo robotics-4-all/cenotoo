@@ -178,8 +178,6 @@ curl http://${NODE_IP}:30080/health   # legacy NodePort, closed once TLS is appl
 
 For the full walkthrough see the **[Deployment Guide](docs/k3s-setup.md)**.
 
-Upgrading an existing cluster? The metadata schema is versioned. See **[PostgreSQL Migrations and Scoped API Keys Rollout](docs/migrations.md)** for `postgres/migrate.py`, adding migrations, and the production runbook.
-
 ---
 
 ## 🔒 Public TLS Endpoints

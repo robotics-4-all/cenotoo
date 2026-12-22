@@ -1,6 +1,6 @@
 """Fixtures for the mqtt-auth integration tests.
 
-The tests need a real PostgreSQL server with the Cenotoo schema migrations applied.
+The tests need a real PostgreSQL server with the Cenotoo schema applied.
 Point them at an existing one with MQTT_AUTH_TEST_PG_HOST / MQTT_AUTH_TEST_PG_PORT /
 MQTT_AUTH_TEST_PG_USER / MQTT_AUTH_TEST_PG_PASSWORD, otherwise a throwaway
 postgres:16-alpine container is started for the session and removed afterwards.
@@ -21,8 +21,7 @@ import pytest
 psycopg2 = pytest.importorskip("psycopg2")
 
 MQTT_AUTH_DIR = Path(__file__).resolve().parents[1]
-MIGRATIONS_DIR = MQTT_AUTH_DIR.parent / "postgres" / "migrations"
-MIGRATIONS = ("0001_baseline.sql", "0002_scoped_api_keys.sql")
+INIT_SQL = MQTT_AUTH_DIR.parent / "postgres" / "init.sql"
 TEST_IMAGE = "postgres:16-alpine"
 
 
@@ -106,8 +105,7 @@ def db(pg_server):
     conn = psycopg2.connect(**params)
     try:
         with conn, conn.cursor() as cur:
-            for migration in MIGRATIONS:
-                cur.execute((MIGRATIONS_DIR / migration).read_text())
+            cur.execute(INIT_SQL.read_text())
     finally:
         conn.close()
     yield params

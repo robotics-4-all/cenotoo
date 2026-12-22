@@ -7,3 +7,8 @@ __pycache__/
 .gitignore
 .env
 *.md
+tests/
+pytest.ini
+requirements-test.txt
+.pytest_cache/
+.ruff_cache/

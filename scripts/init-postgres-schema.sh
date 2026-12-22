@@ -2,15 +2,14 @@
 # =============================================================================
 # init-postgres-schema.sh — Initialize PostgreSQL schema and seed initial data
 # =============================================================================
-# Runs the versioned migration runner (postgres/migrate.py, image
-# cenotoo-migrate:latest from build-images.sh) as a one-shot pod against
-# cenotoo-postgres, then seeds the initial organization and admin user.
+# Applies the idempotent postgres/init.sql directly with psql inside the
+# running cenotoo-postgres pod, then seeds the initial organization and
+# admin user.
 #
-# Safe to re-run — applied migrations are recorded in schema_migrations and
-# skipped. postgres/init.sql (== migrations/0001_baseline.sql) is also
-# auto-applied on first pod boot via the cenotoo-postgres-init ConfigMap; the
-# runner then records 0001 and applies every later migration.
-# Run this script on existing clusters to bring the schema up to date.
+# Safe to re-run — all SQL statements use IF NOT EXISTS / ON CONFLICT DO NOTHING.
+# The init.sql is also auto-applied on first pod boot via the
+# cenotoo-postgres-init ConfigMap mounted at /docker-entrypoint-initdb.d.
+# Run this script on existing clusters to ensure schema is up to date.
 #
 # Usage:
 #   sudo ./scripts/init-postgres-schema.sh
@@ -23,9 +22,7 @@ PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 NAMESPACE="${CENOTOO_NAMESPACE:-cenotoo}"
 PG_POD="${PG_POD:-cenotoo-postgres-0}"
 PG_TIMEOUT="${PG_TIMEOUT:-120}"
-MIGRATE_IMAGE="${MIGRATE_IMAGE:-cenotoo-migrate:latest}"
-MIGRATE_POD="cenotoo-migrate-$(date +%s)"
-PG_SERVICE="${PG_SERVICE:-cenotoo-postgres}"
+INIT_SQL="$PROJECT_DIR/postgres/init.sql"
 
 export KUBECONFIG="${KUBECONFIG:-/etc/rancher/k3s/k3s.yaml}"
 
@@ -43,34 +40,11 @@ run_psql_cmd() {
 }
 
 # ---------------------------------------------------------------------------
-# run_migrations — run postgres/migrate.py in a one-shot pod; returns its
-# exit code (0 ok, 1 failed + rolled back, 2 checksum mismatch)
+# run_psql — pipe stdin to psql inside the postgres pod (stops on first error)
 # ---------------------------------------------------------------------------
-run_migrations() {
-    local secret="cenotoo-postgres-credentials"
-    local overrides
-    overrides=$(cat <<EOF
-{
-  "apiVersion": "v1",
-  "spec": {
-    "containers": [{
-      "name": "migrate",
-      "image": "${MIGRATE_IMAGE}",
-      "imagePullPolicy": "IfNotPresent",
-      "env": [
-        {"name": "POSTGRES_HOST", "value": "${PG_SERVICE}"},
-        {"name": "POSTGRES_PORT", "value": "5432"},
-        {"name": "POSTGRES_DB", "valueFrom": {"secretKeyRef": {"name": "${secret}", "key": "database"}}},
-        {"name": "POSTGRES_USER", "valueFrom": {"secretKeyRef": {"name": "${secret}", "key": "username"}}},
-        {"name": "POSTGRES_PASSWORD", "valueFrom": {"secretKeyRef": {"name": "${secret}", "key": "password"}}}
-      ]
-    }]
-  }
-}
-EOF
-)
-    kubectl run "$MIGRATE_POD" -n "$NAMESPACE" --image="$MIGRATE_IMAGE" \
-        --restart=Never --rm -i --quiet --overrides="$overrides" </dev/null
+run_psql() {
+    kubectl exec -i -n "$NAMESPACE" "$PG_POD" -- \
+        psql -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" --no-password
 }
 
 # ---------------------------------------------------------------------------
@@ -110,16 +84,12 @@ kubectl get pod "$PG_POD" -n "$NAMESPACE" &>/dev/null \
 wait_for_pg
 ok "PostgreSQL is responsive"
 
-info "Applying migrations with $MIGRATE_IMAGE ..."
-set +e
-run_migrations
-MIGRATE_RC=$?
-set -e
-case "$MIGRATE_RC" in
-    0) ok "Migrations applied" ;;
-    2) fail "Migration checksum mismatch — an applied file in postgres/migrations/ was edited" ;;
-    *) fail "Migration runner failed (exit $MIGRATE_RC) — is $MIGRATE_IMAGE built? run build-images.sh" ;;
-esac
+# Verify init.sql exists locally
+[ -f "$INIT_SQL" ] || fail "Schema file not found: $INIT_SQL"
+info "Applying schema from $INIT_SQL ..."
+
+run_psql < "$INIT_SQL" || fail "Schema apply failed: $INIT_SQL"
+ok "Schema applied"
 
 # ---------------------------------------------------------------------------
 # Verify all expected tables exist
@@ -137,7 +107,6 @@ EXPECTED=(
     "device"
     "device_shadow"
     "rules"
-    "schema_migrations"
     "api_key_organizations"
     "api_key_projects"
     "api_key_audit"

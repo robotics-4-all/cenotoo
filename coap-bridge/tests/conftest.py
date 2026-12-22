@@ -1,6 +1,6 @@
 """Fixtures for the coap-bridge integration tests.
 
-The tests need a real PostgreSQL server with the Cenotoo schema migrations applied.
+The tests need a real PostgreSQL server with the Cenotoo schema applied.
 Point them at an existing one with COAP_BRIDGE_TEST_PG_HOST / COAP_BRIDGE_TEST_PG_PORT /
 COAP_BRIDGE_TEST_PG_USER / COAP_BRIDGE_TEST_PG_PASSWORD, otherwise a throwaway
 postgres:16-alpine container is started for the session and removed afterwards.
@@ -21,8 +21,7 @@ import pytest
 psycopg2 = pytest.importorskip("psycopg2")
 
 COAP_BRIDGE_DIR = Path(__file__).resolve().parents[1]
-MIGRATIONS_DIR = COAP_BRIDGE_DIR.parent / "postgres" / "migrations"
-MIGRATIONS = ("0001_baseline.sql", "0002_scoped_api_keys.sql")
+INIT_SQL = COAP_BRIDGE_DIR.parent / "postgres" / "init.sql"
 TEST_IMAGE = "postgres:16-alpine"
 
 
@@ -106,8 +105,7 @@ def db(pg_server):
     conn = psycopg2.connect(**params)
     try:
         with conn, conn.cursor() as cur:
-            for migration in MIGRATIONS:
-                cur.execute((MIGRATIONS_DIR / migration).read_text())
+            cur.execute(INIT_SQL.read_text())
     finally:
         conn.close()
     yield params
