@@ -146,7 +146,7 @@ def auth_user():
         return {}, 403
 
     if not password:
-        logger.info("MQTT auth denied: empty password for project %s", project_id)
+        logger.info("MQTT auth denied: no credential supplied for project %s", project_id)
         return {}, 403
 
     row = _lookup_key(_hash_key(password), project_id)

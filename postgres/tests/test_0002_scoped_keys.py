@@ -39,11 +39,14 @@ def baseline(run_sql):
 
 @pytest.fixture
 def scoped(baseline, run_sql):
+    del baseline  # dependency only: schema must be at baseline first
     run_sql(SCOPED_SQL.read_text())
 
 
 @pytest.fixture
 def world(scoped, sql):
+    del scoped  # dependency only: scoped-keys migration must be applied
+
     def org(name):
         return sql(
             "INSERT INTO organization (organization_name) VALUES (%s) RETURNING id", (name,)
@@ -289,7 +292,8 @@ def test_hash_is_unique(world, add_key):
         add_key("same", "write", project_id=world["a2"])
 
 
-def test_existing_rows_get_name_backfilled(baseline, run_sql, sql):
+@pytest.mark.usefixtures("baseline")
+def test_existing_rows_get_name_backfilled(run_sql, sql):
     sql("INSERT INTO organization (organization_name) VALUES ('acme')")
     sql("INSERT INTO project (organization_id, project_name) SELECT id, 'p1' FROM organization")
     key_id = sql(
@@ -314,7 +318,8 @@ def test_insert_without_name_defaults_to_unnamed_key(world, sql):
     assert sql("SELECT name FROM api_keys") == [("unnamed-key",)]
 
 
-def test_duplicate_hashes_abort_with_clear_error(baseline, run_sql, sql):
+@pytest.mark.usefixtures("baseline")
+def test_duplicate_hashes_abort_with_clear_error(run_sql, sql):
     sql("INSERT INTO organization (organization_name) VALUES ('acme')")
     sql("INSERT INTO project (organization_id, project_name) SELECT id, 'p1' FROM organization")
     sql(
@@ -343,7 +348,8 @@ def test_last_used_at_throttle_updates_once_per_minute(world, add_key, sql):
     assert sql(throttle, (key_id,)) == []
 
 
-def test_audit_table_accepts_known_actions_only(scoped, sql):
+@pytest.mark.usefixtures("scoped")
+def test_audit_table_accepts_known_actions_only(sql):
     sql("INSERT INTO api_key_audit (api_key_id, action) VALUES (gen_random_uuid(), 'create')")
 
     with pytest.raises(psycopg2.errors.CheckViolation):

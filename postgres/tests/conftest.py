@@ -151,7 +151,9 @@ def migrate(migrate_env):
         cmd = [sys.executable, str(MIGRATE_PY), *args]
         if migrations_dir is not None:
             cmd += ["--dir", str(migrations_dir)]
-        return subprocess.run(cmd, env=migrate_env, capture_output=True, text=True, timeout=120)
+        return subprocess.run(
+            cmd, env=migrate_env, capture_output=True, text=True, timeout=120, check=False
+        )
 
     return _migrate
 
