@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
 
 
 def connect():
+    """Open a connection using the POSTGRES_* environment variables."""
     return psycopg2.connect(
         host=os.environ.get("POSTGRES_HOST", "localhost"),
         port=int(os.environ.get("POSTGRES_PORT", "5432")),
@@ -38,6 +39,7 @@ def connect():
 
 
 def load_migrations(directory):
+    """Return (version, checksum, sql) for each *.sql file in directory, sorted."""
     migrations = []
     for path in sorted(directory.glob("*.sql")):
         sql = path.read_bytes()
@@ -46,6 +48,7 @@ def load_migrations(directory):
 
 
 def applied_checksums(conn):
+    """Ensure schema_migrations exists and return {version: checksum} for applied migrations."""
     with conn, conn.cursor() as cur:
         cur.execute(CREATE_TABLE)
         cur.execute("SELECT version, checksum FROM schema_migrations")
@@ -53,6 +56,7 @@ def applied_checksums(conn):
 
 
 def checksum_mismatches(migrations, applied):
+    """Return (version, applied, current) for applied migrations whose file has changed."""
     return [
         (version, applied[version], checksum)
         for version, checksum, _ in migrations
@@ -61,12 +65,14 @@ def checksum_mismatches(migrations, applied):
 
 
 def record(cur, version, checksum):
+    """Record a migration as applied."""
     cur.execute(
         "INSERT INTO schema_migrations (version, checksum) VALUES (%s, %s)", (version, checksum)
     )
 
 
 def run(args):
+    """Apply pending migrations, or report status, according to args."""
     migrations = load_migrations(args.dir)
     conn = connect()
     try:
@@ -108,6 +114,7 @@ def run(args):
 
 
 def main():
+    """Parse command-line arguments and run the migrator."""
     parser = argparse.ArgumentParser(description="Apply Cenotoo PostgreSQL migrations.")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--status", action="store_true", help="list applied/pending migrations")
