@@ -208,6 +208,11 @@ CREATE TABLE IF NOT EXISTS api_key_audit (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+-- actor_key_id: key that performed an audited action when a scoped master key acted
+-- (actor_user_id is NULL then). Intentionally no FK: audit rows outlive deleted keys.
+ALTER TABLE api_key_audit ADD COLUMN IF NOT EXISTS actor_key_id UUID NULL;
+CREATE INDEX IF NOT EXISTS idx_api_key_audit_actor_key ON api_key_audit(actor_key_id);
+
 -- Single authorization source for API, MQTT and CoAP: no row means denied.
 CREATE OR REPLACE FUNCTION cenotoo_key_authorize(p_hash TEXT, p_project UUID)
 RETURNS TABLE (key_id UUID, key_type TEXT, scope TEXT, organization_id UUID)
